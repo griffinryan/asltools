@@ -14,8 +14,13 @@ void main() {
 const FRAGMENT_SHADER = `#version 300 es
 precision mediump float;
 uniform vec4 u_color;
+uniform bool u_isPoint;
 out vec4 outColor;
 void main() {
+  if (u_isPoint) {
+    vec2 c = gl_PointCoord * 2.0 - 1.0;
+    if (dot(c, c) > 1.0) discard; // round sprite
+  }
   outColor = u_color;
 }
 `;
@@ -40,6 +45,7 @@ export class BasicRenderer {
   private positionBuffer: WebGLBuffer;
   private pointSizeLoc: WebGLUniformLocation;
   private colorLoc: WebGLUniformLocation;
+  private isPointLoc: WebGLUniformLocation;
   private attrLoc: number;
 
   private pointBuffers: Record<GroupKey, Float32Array>;
@@ -65,6 +71,7 @@ export class BasicRenderer {
     this.attrLoc = this.gl.getAttribLocation(this.program, 'a_position');
     this.pointSizeLoc = this.requireUniform(this.program, 'u_pointSize');
     this.colorLoc = this.requireUniform(this.program, 'u_color');
+    this.isPointLoc = this.requireUniform(this.program, 'u_isPoint');
 
     const posBuffer = this.gl.createBuffer();
     if (!posBuffer) throw new Error('Failed to create position buffer');
@@ -128,6 +135,7 @@ export class BasicRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
 
       gl.uniform1f(this.pointSizeLoc, 1.0);
+      gl.uniform1i(this.isPointLoc, 0);
       gl.uniform4f(this.colorLoc, ...color);
       gl.drawArrays(gl.LINES, 0, count * 2);
     });
@@ -140,7 +148,8 @@ export class BasicRenderer {
       const data = this.pointBuffers[key].subarray(0, count * 2);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
 
-      gl.uniform1f(this.pointSizeLoc, 8.0);
+      gl.uniform1f(this.pointSizeLoc, this.pointSizeFor(key));
+      gl.uniform1i(this.isPointLoc, 1);
       gl.uniform4f(this.colorLoc, ...color);
       gl.drawArrays(gl.POINTS, 0, count);
     });
@@ -271,6 +280,17 @@ export class BasicRenderer {
     const nx = x * scaleX + offsetX;
     const ny = y * scaleY + offsetY;
     return [nx * 2 - 1, (1 - ny) * 2 - 1];
+  }
+
+  private pointSizeFor(group: GroupKey): number {
+    switch (group) {
+      case 'face':
+        return 4.0;
+      case 'pose':
+        return 6.5;
+      default:
+        return 6.0;
+    }
   }
 
   private createProgram(vertexSrc: string, fragmentSrc: string): WebGLProgram {
