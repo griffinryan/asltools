@@ -20,10 +20,19 @@ void main() {
 }
 `;
 
+type GroupKey = 'pose' | 'leftHand' | 'rightHand' | 'face';
+
 interface DrawStats {
   points: number;
   lines: number;
 }
+
+const GROUP_COLORS: Record<GroupKey, { glow: [number, number, number, number]; core: [number, number, number, number] }> = {
+  pose: { glow: [0.32, 0.95, 1, 0.35], core: [0.32, 0.95, 1, 0.95] },
+  leftHand: { glow: [1, 0.31, 0.85, 0.35], core: [1, 0.31, 0.85, 0.95] },
+  rightHand: { glow: [1, 0.83, 0.28, 0.35], core: [1, 0.83, 0.28, 0.95] },
+  face: { glow: [0.35, 0.97, 0.71, 0.28], core: [0.35, 0.97, 0.71, 0.85] }
+};
 
 export class BasicRenderer {
   private gl: WebGL2RenderingContext;
@@ -33,11 +42,17 @@ export class BasicRenderer {
   private colorLoc: WebGLUniformLocation;
   private attrLoc: number;
 
-  private pointPositions = new Float32Array(MAX_LANDMARKS * 2);
-  private linePositions = new Float32Array(this.computeMaxConnections() * 4);
+  private pointBuffers: Record<GroupKey, Float32Array>;
+  private lineBuffers: Record<GroupKey, Float32Array>;
   private devicePixelRatio = window.devicePixelRatio || 1;
 
-  constructor(private canvas: HTMLCanvasElement, private buffers: TrackerBuffers) {
+  private transform = { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 };
+
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private video: HTMLVideoElement,
+    private buffers: TrackerBuffers
+  ) {
     const gl = canvas.getContext('webgl2', { alpha: true, antialias: true });
     if (!gl) throw new Error('WebGL2 context unavailable');
     this.gl = gl;
@@ -52,10 +67,24 @@ export class BasicRenderer {
     this.positionBuffer = posBuffer;
 
     this.gl.enable(this.gl.BLEND);
-    this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE_MINUS_SRC_ALPHA);
     this.gl.disable(this.gl.DEPTH_TEST);
 
+    this.pointBuffers = {
+      pose: new Float32Array(LANDMARK_LAYOUT.pose.length * 2),
+      leftHand: new Float32Array(LANDMARK_LAYOUT.leftHand.length * 2),
+      rightHand: new Float32Array(LANDMARK_LAYOUT.rightHand.length * 2),
+      face: new Float32Array(LANDMARK_LAYOUT.face.length * 2)
+    };
+
+    this.lineBuffers = {
+      pose: new Float32Array(CONNECTION_LAYOUT.pose.length * 4),
+      leftHand: new Float32Array(CONNECTION_LAYOUT.leftHand.length * 4),
+      rightHand: new Float32Array(CONNECTION_LAYOUT.rightHand.length * 4),
+      face: new Float32Array(CONNECTION_LAYOUT.face.length * 4)
+    };
+
     window.addEventListener('resize', () => this.resize());
+    this.video.addEventListener('loadedmetadata', () => this.updateTransform());
     this.resize();
   }
 
@@ -63,45 +92,65 @@ export class BasicRenderer {
     const gl = this.gl;
     const stats: DrawStats = { points: 0, lines: 0 };
     this.resize();
+    this.updateTransform();
 
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-    gl.clearColor(0, 0, 0, 0.3);
+    gl.clearColor(0, 0, 0, 0.15);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    const { points, lines } = this.buildGeometry();
-    stats.points = points;
-    stats.lines = lines;
+    const geometry = this.buildGeometry();
+    stats.points =
+      geometry.points.pose +
+      geometry.points.leftHand +
+      geometry.points.rightHand +
+      geometry.points.face;
+    stats.lines =
+      geometry.lines.pose +
+      geometry.lines.leftHand +
+      geometry.lines.rightHand +
+      geometry.lines.face;
 
     gl.useProgram(this.program);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.enableVertexAttribArray(this.attrLoc);
+    gl.vertexAttribPointer(this.attrLoc, 2, gl.FLOAT, false, 0, 0);
 
-    // Draw lines
-    if (lines > 0) {
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        this.linePositions.subarray(0, lines * 4),
-        gl.DYNAMIC_DRAW
-      );
-      gl.enableVertexAttribArray(this.attrLoc);
-      gl.vertexAttribPointer(this.attrLoc, 2, gl.FLOAT, false, 0, 0);
-      gl.uniform4f(this.colorLoc, 0.54, 0.82, 1, 0.5);
+    // Lines with glow + core passes
+    (['pose', 'leftHand', 'rightHand', 'face'] as GroupKey[]).forEach((key) => {
+      const count = geometry.lines[key];
+      if (count === 0) return;
+      const color = GROUP_COLORS[key];
+      const data = this.lineBuffers[key].subarray(0, count * 4);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+
       gl.uniform1f(this.pointSizeLoc, 1.0);
-      gl.drawArrays(gl.LINES, 0, lines * 2);
-    }
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.uniform4f(this.colorLoc, ...color.glow);
+      gl.drawArrays(gl.LINES, 0, count * 2);
 
-    // Draw points
-    if (points > 0) {
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        this.pointPositions.subarray(0, points * 2),
-        gl.DYNAMIC_DRAW
-      );
-      gl.enableVertexAttribArray(this.attrLoc);
-      gl.vertexAttribPointer(this.attrLoc, 2, gl.FLOAT, false, 0, 0);
-      gl.uniform4f(this.colorLoc, 1, 1, 1, 0.85);
-      gl.uniform1f(this.pointSizeLoc, 5.5);
-      gl.drawArrays(gl.POINTS, 0, points);
-    }
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform4f(this.colorLoc, ...color.core);
+      gl.drawArrays(gl.LINES, 0, count * 2);
+    });
+
+    // Points with glow + core
+    (['pose', 'leftHand', 'rightHand', 'face'] as GroupKey[]).forEach((key) => {
+      const count = geometry.points[key];
+      if (count === 0) return;
+      const color = GROUP_COLORS[key];
+      const data = this.pointBuffers[key].subarray(0, count * 2);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      gl.uniform1f(this.pointSizeLoc, 10.0);
+      gl.uniform4f(this.colorLoc, color.glow[0], color.glow[1], color.glow[2], color.glow[3]);
+      gl.drawArrays(gl.POINTS, 0, count);
+
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.uniform1f(this.pointSizeLoc, 5.0);
+      gl.uniform4f(this.colorLoc, color.core[0], color.core[1], color.core[2], color.core[3]);
+      gl.drawArrays(gl.POINTS, 0, count);
+    });
 
     return stats;
   }
@@ -116,81 +165,119 @@ export class BasicRenderer {
     }
   }
 
-  private buildGeometry(): { points: number; lines: number } {
+  private updateTransform() {
+    const vw = this.video.videoWidth || 1280;
+    const vh = this.video.videoHeight || 720;
+    const cw = this.canvas.clientWidth || 1280;
+    const ch = this.canvas.clientHeight || 720;
+    const videoAspect = vw / vh;
+    const canvasAspect = cw / ch;
+
+    if (canvasAspect > videoAspect) {
+      // letterbox left/right
+      const scaleX = videoAspect / canvasAspect;
+      this.transform = { scaleX, scaleY: 1, offsetX: (1 - scaleX) / 2, offsetY: 0 };
+    } else {
+      // letterbox top/bottom
+      const scaleY = canvasAspect / videoAspect;
+      this.transform = { scaleX: 1, scaleY, offsetX: 0, offsetY: (1 - scaleY) / 2 };
+    }
+  }
+
+  private buildGeometry(): {
+    points: Record<GroupKey, number>;
+    lines: Record<GroupKey, number>;
+  } {
     const { image, counts } = this.buffers;
 
-    let pointCount = 0;
-    for (let i = 0; i < MAX_LANDMARKS; i++) {
-      if (this.isActiveIndex(i, counts)) {
-        const xy = this.readXY(i, image);
-        if (!xy) continue;
-        const outIndex = pointCount * 2;
-        this.pointPositions[outIndex] = xy[0];
-        this.pointPositions[outIndex + 1] = xy[1];
-        pointCount += 1;
-      }
-    }
-
-    let lineCount = 0;
-    const pushLine = (a: number, b: number) => {
-      const pa = this.readXY(a, image);
-      const pb = this.readXY(b, image);
-      if (!pa || !pb) return;
-      const out = lineCount * 4;
-      this.linePositions[out] = pa[0];
-      this.linePositions[out + 1] = pa[1];
-      this.linePositions[out + 2] = pb[0];
-      this.linePositions[out + 3] = pb[1];
-      lineCount += 1;
+    const pointCounts: Record<GroupKey, number> = {
+      pose: 0,
+      leftHand: 0,
+      rightHand: 0,
+      face: 0
+    };
+    const lineCounts: Record<GroupKey, number> = {
+      pose: 0,
+      leftHand: 0,
+      rightHand: 0,
+      face: 0
     };
 
-    CONNECTION_LAYOUT.pose.forEach(([a, b]) => pushLine(a, b));
+    this.writePoints('pose', image, counts[0], LANDMARK_LAYOUT.pose.offset, this.pointBuffers.pose, pointCounts);
+    this.writePoints('leftHand', image, counts[1], LANDMARK_LAYOUT.leftHand.offset, this.pointBuffers.leftHand, pointCounts);
+    this.writePoints('rightHand', image, counts[2], LANDMARK_LAYOUT.rightHand.offset, this.pointBuffers.rightHand, pointCounts);
+    this.writePoints('face', image, counts[3], LANDMARK_LAYOUT.face.offset, this.pointBuffers.face, pointCounts);
 
+    this.writeLines('pose', CONNECTION_LAYOUT.pose, image, lineCounts, this.lineBuffers.pose);
     if (counts[1] > 0) {
-      CONNECTION_LAYOUT.leftHand.forEach(([a, b]) => pushLine(a, b));
+      this.writeLines('leftHand', CONNECTION_LAYOUT.leftHand, image, lineCounts, this.lineBuffers.leftHand);
     }
     if (counts[2] > 0) {
-      CONNECTION_LAYOUT.rightHand.forEach(([a, b]) => pushLine(a, b));
+      this.writeLines('rightHand', CONNECTION_LAYOUT.rightHand, image, lineCounts, this.lineBuffers.rightHand);
     }
     if (counts[3] > 0) {
-      CONNECTION_LAYOUT.face.forEach(([a, b]) => pushLine(a, b));
+      this.writeLines('face', CONNECTION_LAYOUT.face, image, lineCounts, this.lineBuffers.face);
     }
 
-    return { points: pointCount, lines: lineCount };
+    return { points: pointCounts, lines: lineCounts };
   }
 
-  private readXY(index: number, buffer: Float32Array): [number, number] | null {
-    const base = index * COMPONENTS_PER_LANDMARK;
-    const x = buffer[base];
-    const y = buffer[base + 1];
-    if (x < 0 || y < 0 || x > 1 || y > 1) return null;
-    // Convert to clip space (-1..1) and flip Y for WebGL.
-    return [x * 2 - 1, (1 - y) * 2 - 1];
+  private writePoints(
+    group: GroupKey,
+    buffer: Float32Array,
+    count: number,
+    offset: number,
+    target: Float32Array,
+    tally: Record<GroupKey, number>
+  ) {
+    let out = 0;
+    for (let i = 0; i < count; i++) {
+      const base = (offset + i) * COMPONENTS_PER_LANDMARK;
+      const x = buffer[base];
+      const y = buffer[base + 1];
+      if (!this.isValid(x, y)) continue;
+      const clip = this.toClip(x, y);
+      target[out++] = clip[0];
+      target[out++] = clip[1];
+    }
+    tally[group] = out / 2;
   }
 
-  private isActiveIndex(index: number, counts: Uint32Array): boolean {
-    if (index < LANDMARK_LAYOUT.pose.offset + LANDMARK_LAYOUT.pose.length) {
-      return index < LANDMARK_LAYOUT.pose.offset + (counts[0] || 0);
+  private writeLines(
+    group: GroupKey,
+    connections: Array<[number, number]>,
+    buffer: Float32Array,
+    tally: Record<GroupKey, number>,
+    target: Float32Array
+  ) {
+    let out = 0;
+    for (const [a, b] of connections) {
+      const baseA = a * COMPONENTS_PER_LANDMARK;
+      const baseB = b * COMPONENTS_PER_LANDMARK;
+      const ax = buffer[baseA];
+      const ay = buffer[baseA + 1];
+      const bx = buffer[baseB];
+      const by = buffer[baseB + 1];
+      if (!this.isValid(ax, ay) || !this.isValid(bx, by)) continue;
+      const ac = this.toClip(ax, ay);
+      const bc = this.toClip(bx, by);
+      target[out++] = ac[0];
+      target[out++] = ac[1];
+      target[out++] = bc[0];
+      target[out++] = bc[1];
     }
-    if (
-      index >= LANDMARK_LAYOUT.leftHand.offset &&
-      index < LANDMARK_LAYOUT.leftHand.offset + LANDMARK_LAYOUT.leftHand.length
-    ) {
-      const rel = index - LANDMARK_LAYOUT.leftHand.offset;
-      return rel < (counts[1] || 0);
-    }
-    if (
-      index >= LANDMARK_LAYOUT.rightHand.offset &&
-      index < LANDMARK_LAYOUT.rightHand.offset + LANDMARK_LAYOUT.rightHand.length
-    ) {
-      const rel = index - LANDMARK_LAYOUT.rightHand.offset;
-      return rel < (counts[2] || 0);
-    }
-    if (index >= LANDMARK_LAYOUT.face.offset) {
-      const rel = index - LANDMARK_LAYOUT.face.offset;
-      return rel < (counts[3] || 0);
-    }
-    return false;
+    tally[group] = out / 4;
+  }
+
+  private isValid(x: number, y: number): boolean {
+    return x >= 0 && x <= 1 && y >= 0 && y <= 1;
+  }
+
+  private toClip(x: number, y: number): [number, number] {
+    const { scaleX, scaleY, offsetX, offsetY } = this.transform;
+    const nx = x * scaleX + offsetX;
+    const ny = y * scaleY + offsetY;
+    return [nx * 2 - 1, (1 - ny) * 2 - 1];
   }
 
   private createProgram(vertexSrc: string, fragmentSrc: string): WebGLProgram {
@@ -229,14 +316,5 @@ export class BasicRenderer {
       throw new Error(`Missing uniform ${name}`);
     }
     return loc;
-  }
-
-  private computeMaxConnections(): number {
-    return (
-      CONNECTION_LAYOUT.pose.length +
-      CONNECTION_LAYOUT.leftHand.length +
-      CONNECTION_LAYOUT.rightHand.length +
-      CONNECTION_LAYOUT.face.length
-    );
   }
 }

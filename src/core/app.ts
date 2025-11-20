@@ -4,6 +4,8 @@ import { ensureCrossOriginIsolation } from '../lib/coop-coep';
 import { TasksTracker } from '../tracking/mediapipe-tasks-tracker';
 import type { Tracker } from '../tracking/tracker';
 import { sampleVocabulary } from '../vocab/sample';
+import { PhraseBuilder } from './phrase-builder';
+import { PhraseUI } from './phrase-ui';
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
@@ -11,6 +13,8 @@ export class App {
   private renderer: BasicRenderer | null = null;
   private hud: HUD | null = null;
   private tracker: Tracker | null = null;
+  private phraseBuilder: PhraseBuilder | null = null;
+  private phraseUI: PhraseUI | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -31,7 +35,7 @@ export class App {
       onStateChange: (state) => this.hud?.setTrackerState(state)
     });
 
-    this.renderer = new BasicRenderer(this.canvasEl, this.tracker.getBuffers());
+    this.renderer = new BasicRenderer(this.canvasEl, this.videoEl, this.tracker.getBuffers());
     this.hud = new HUD({
       fpsEl: document.getElementById('fps'),
       frameTimeEl: document.getElementById('frameTime'),
@@ -39,6 +43,8 @@ export class App {
       sabEl: document.getElementById('sab'),
       trackerStateEl: document.getElementById('trackerState')
     });
+    this.phraseBuilder = new PhraseBuilder(this.tracker.getBuffers());
+    this.phraseUI = new PhraseUI();
 
     await this.tracker.initialize();
     this.hud.setSharedArrayBufferStatus(
@@ -85,6 +91,11 @@ export class App {
     const drawStats = this.renderer.draw();
     if (drawStats.points === 0 && metrics.landmarks === 0) {
       this.hud.setTrackerState('warming up');
+    }
+
+    if (this.phraseBuilder && this.phraseUI) {
+      const snapshot = this.phraseBuilder.update(timestamp);
+      this.phraseUI.render(snapshot);
     }
     this.rafId = requestAnimationFrame(this.frame);
   };
