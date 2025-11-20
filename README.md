@@ -15,7 +15,10 @@ High-performance, WebGL2-first ASL perception stack inspired by the previous `ja
 - Designed for future WebGPU/mesh shaders while shipping a performant WebGL2 baseline.
 
 ## Getting started
-The implementation plan and milestones live in `docs/ROADMAP.md`. Build scaffolding will land once the first milestone (baseline tracker + renderer shell) is in place.
+- Dev server: `npm install` then `npm run dev` (Vite).
+- Entry points: `index.html` + `src/main.ts`.
+- Core scaffolding: `src/core/app.ts`, `src/tracking/mediapipe-tasks-tracker.ts`, `src/rendering/renderer.ts`, `src/rendering/hud.ts`.
+- Vocabulary schema: `src/vocab/schema.ts` with sample entries in `src/vocab/sample.ts`.
 
 ## Status
-Planning in progress. No runtime code checked in yet—this repo tracks the new architecture and roadmap before we port components from `janietools`.
+Scaffolding is in place with UI shell, tracker/renderer stubs, and HUD wiring. No MediaPipe or inference code has been ported yet—follow `docs/ROADMAP.md` for the phased plan.
