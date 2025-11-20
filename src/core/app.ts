@@ -26,18 +26,18 @@ export class App {
 
     ensureCrossOriginIsolation();
 
-    this.renderer = new BasicRenderer(this.canvasEl);
+    this.tracker = new TasksTracker({
+      video: this.videoEl,
+      onStateChange: (state) => this.hud?.setTrackerState(state)
+    });
+
+    this.renderer = new BasicRenderer(this.canvasEl, this.tracker.getBuffers());
     this.hud = new HUD({
       fpsEl: document.getElementById('fps'),
       frameTimeEl: document.getElementById('frameTime'),
       landmarkEl: document.getElementById('landmarkCount'),
       sabEl: document.getElementById('sab'),
       trackerStateEl: document.getElementById('trackerState')
-    });
-
-    this.tracker = new TasksTracker({
-      video: this.videoEl,
-      onStateChange: (state) => this.hud?.setTrackerState(state)
     });
 
     await this.tracker.initialize();
@@ -68,20 +68,24 @@ export class App {
   }
 
   private frame = (timestamp: number) => {
-    if (!this.running || !this.renderer || !this.hud) return;
+    if (!this.running || !this.renderer || !this.hud || !this.tracker) return;
 
     const delta = timestamp - this.lastFrame;
     this.lastFrame = timestamp;
 
+    const metrics = this.tracker.getMetrics();
     const fps = delta > 0 ? 1000 / delta : 0;
     this.hud.update({
-      fps,
+      fps: metrics.fps || fps,
       frameTime: delta,
-      landmarks: 0, // placeholder until tracker integration lands
-      maxLandmarks: 543
+      landmarks: metrics.landmarks,
+      maxLandmarks: metrics.maxLandmarks
     });
 
-    this.renderer.draw();
+    const drawStats = this.renderer.draw();
+    if (drawStats.points === 0 && metrics.landmarks === 0) {
+      this.hud.setTrackerState('warming up');
+    }
     this.rafId = requestAnimationFrame(this.frame);
   };
 }
