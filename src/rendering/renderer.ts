@@ -28,10 +28,10 @@ interface DrawStats {
 }
 
 const GROUP_COLORS: Record<GroupKey, { glow: [number, number, number, number]; core: [number, number, number, number] }> = {
-  pose: { glow: [0.32, 0.95, 1, 0.35], core: [0.32, 0.95, 1, 0.95] },
-  leftHand: { glow: [1, 0.31, 0.85, 0.35], core: [1, 0.31, 0.85, 0.95] },
-  rightHand: { glow: [1, 0.83, 0.28, 0.35], core: [1, 0.83, 0.28, 0.95] },
-  face: { glow: [0.35, 0.97, 0.71, 0.28], core: [0.35, 0.97, 0.71, 0.85] }
+  pose: { glow: [0.32, 0.95, 1, 0.6], core: [0.32, 0.95, 1, 1] },
+  leftHand: { glow: [1, 0.31, 0.85, 0.6], core: [1, 0.31, 0.85, 1] },
+  rightHand: { glow: [1, 0.83, 0.28, 0.6], core: [1, 0.83, 0.28, 1] },
+  face: { glow: [0.35, 0.97, 0.71, 0.6], core: [0.35, 0.97, 0.71, 1] }
 };
 
 export class BasicRenderer {
