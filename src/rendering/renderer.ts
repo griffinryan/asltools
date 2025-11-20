@@ -27,11 +27,11 @@ interface DrawStats {
   lines: number;
 }
 
-const GROUP_COLORS: Record<GroupKey, { glow: [number, number, number, number]; core: [number, number, number, number] }> = {
-  pose: { glow: [0.32, 0.95, 1, 0.6], core: [0.32, 0.95, 1, 1] },
-  leftHand: { glow: [1, 0.31, 0.85, 0.6], core: [1, 0.31, 0.85, 1] },
-  rightHand: { glow: [1, 0.83, 0.28, 0.6], core: [1, 0.83, 0.28, 1] },
-  face: { glow: [0.35, 0.97, 0.71, 0.6], core: [0.35, 0.97, 0.71, 1] }
+const GROUP_COLORS: Record<GroupKey, [number, number, number, number]> = {
+  pose: [0.32, 0.95, 1, 1],
+  leftHand: [1, 0.31, 0.85, 1],
+  rightHand: [1, 0.83, 0.28, 1],
+  face: [0.35, 0.97, 0.71, 1]
 };
 
 export class BasicRenderer {
@@ -53,7 +53,11 @@ export class BasicRenderer {
     private video: HTMLVideoElement,
     private buffers: TrackerBuffers
   ) {
-    const gl = canvas.getContext('webgl2', { alpha: true, antialias: true });
+    const gl = canvas.getContext('webgl2', {
+      alpha: true,
+      antialias: true,
+      premultipliedAlpha: false
+    });
     if (!gl) throw new Error('WebGL2 context unavailable');
     this.gl = gl;
 
@@ -66,7 +70,7 @@ export class BasicRenderer {
     if (!posBuffer) throw new Error('Failed to create position buffer');
     this.positionBuffer = posBuffer;
 
-    this.gl.enable(this.gl.BLEND);
+    this.gl.disable(this.gl.BLEND);
     this.gl.disable(this.gl.DEPTH_TEST);
 
     this.pointBuffers = {
@@ -95,7 +99,7 @@ export class BasicRenderer {
     this.updateTransform();
 
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-    gl.clearColor(0, 0, 0, 0.15);
+    gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
     const geometry = this.buildGeometry();
@@ -115,7 +119,7 @@ export class BasicRenderer {
     gl.enableVertexAttribArray(this.attrLoc);
     gl.vertexAttribPointer(this.attrLoc, 2, gl.FLOAT, false, 0, 0);
 
-    // Lines with glow + core passes
+    // Lines (opaque)
     (['pose', 'leftHand', 'rightHand', 'face'] as GroupKey[]).forEach((key) => {
       const count = geometry.lines[key];
       if (count === 0) return;
@@ -124,16 +128,11 @@ export class BasicRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
 
       gl.uniform1f(this.pointSizeLoc, 1.0);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      gl.uniform4f(this.colorLoc, ...color.glow);
-      gl.drawArrays(gl.LINES, 0, count * 2);
-
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform4f(this.colorLoc, ...color.core);
+      gl.uniform4f(this.colorLoc, ...color);
       gl.drawArrays(gl.LINES, 0, count * 2);
     });
 
-    // Points with glow + core
+    // Points (opaque, slightly larger for visual pop)
     (['pose', 'leftHand', 'rightHand', 'face'] as GroupKey[]).forEach((key) => {
       const count = geometry.points[key];
       if (count === 0) return;
@@ -141,14 +140,8 @@ export class BasicRenderer {
       const data = this.pointBuffers[key].subarray(0, count * 2);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
 
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      gl.uniform1f(this.pointSizeLoc, 10.0);
-      gl.uniform4f(this.colorLoc, color.glow[0], color.glow[1], color.glow[2], color.glow[3]);
-      gl.drawArrays(gl.POINTS, 0, count);
-
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform1f(this.pointSizeLoc, 5.0);
-      gl.uniform4f(this.colorLoc, color.core[0], color.core[1], color.core[2], color.core[3]);
+      gl.uniform1f(this.pointSizeLoc, 8.0);
+      gl.uniform4f(this.colorLoc, ...color);
       gl.drawArrays(gl.POINTS, 0, count);
     });
 
