@@ -44,7 +44,8 @@ def parse_args() -> argparse.Namespace:
   ap.add_argument("--fps", type=int, default=25, help="Target FPS for sampling")
   ap.add_argument("--max-frames", type=int, default=256, help="Max frames per clip (truncate)")
   ap.add_argument("--label-csv", type=Path, default=None, help="Optional CSV with filename,label,start,end")
-  ap.add_argument("--dataset", type=str, default=None, help="Dataset subfolder (e.g., sample, wlasl, fingerspelling)")
+  ap.add_argument("--dataset", type=str, default=None, help="Dataset subfolder (e.g., how2sign)")
+  ap.add_argument("--split", type=str, default=None, help="Optional split subfolder (e.g., train, validation, test)")
   return ap.parse_args()
 
 
@@ -67,6 +68,10 @@ def load_labels(csv_path: Optional[Path]) -> dict[str, ClipMeta]:
 
 def iter_videos(raw_root: Path, dataset: Optional[str]) -> List[Path]:
   base = raw_root / dataset if dataset else raw_root
+  return iter_videos_in_base(base)
+
+
+def iter_videos_in_base(base: Path) -> List[Path]:
   patterns = ("*.mp4", "*.mov", "*.mkv", "*.avi")
   videos: List[Path] = []
   for pat in patterns:
@@ -158,11 +163,16 @@ def process_clip(path: Path, fps: int, max_frames: int, label: int) -> Tuple[np.
 def main() -> int:
   args = parse_args()
   labels = load_labels(args.label_csv)
-  videos = iter_videos(args.raw_root, args.dataset)
+  base = args.raw_root / args.dataset if args.dataset else args.raw_root
+  if args.split:
+    base = base / args.split
+  videos = iter_videos_in_base(base)
   out_base = args.out_root / (args.dataset or "all")
+  if args.split:
+    out_base = out_base / args.split
   out_base.mkdir(parents=True, exist_ok=True)
 
-  print(f"Found {len(videos)} videos under {args.raw_root if not args.dataset else args.raw_root / args.dataset}")
+  print(f"Found {len(videos)} videos under {base}")
 
   for path in tqdm(videos):
     fname = path.name

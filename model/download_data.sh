@@ -116,15 +116,11 @@ download_fingerspelling() {
 download_how2sign() {
   local dst="${RAW_DIR}/how2sign"
   mkdir -p "${dst}"
-  echo "[how2sign] Fetching metadata..."
-  curl -L "https://raw.githubusercontent.com/How2Sign/how2sign.github.io/master/how2sign_realigned_train.csv" -o "${dst}/how2sign_train.csv"
-  curl -L "https://raw.githubusercontent.com/How2Sign/how2sign.github.io/master/how2sign_realigned_val.csv" -o "${dst}/how2sign_val.csv"
-  echo "[how2sign] Full videos are very large (hundreds of GB). Add mirrors to ${dst}/videos.txt if/when available."
-  if [[ ! -f "${dst}/videos.txt" ]]; then
-    cat > "${dst}/videos.txt" <<'VIDS'
-# Populate with URL per line to mirror actual mp4s if you have access.
-VIDS
-  fi
+  echo "[how2sign] Fetching realigned CSVs (train/validation/test)..."
+  curl -L "https://raw.githubusercontent.com/How2Sign/how2sign.github.io/master/how2sign_realigned_train.csv" -o "${dst}/train.csv"
+  curl -L "https://raw.githubusercontent.com/How2Sign/how2sign.github.io/master/how2sign_realigned_val.csv" -o "${dst}/validation.csv"
+  curl -L "https://raw.githubusercontent.com/How2Sign/how2sign.github.io/master/how2sign_realigned_test.csv" -o "${dst}/test.csv"
+  echo "[how2sign] Videos are not mirrored here. Place your train/validation/test video+json folders under ${dst}/<split>/{video,json}/."
 }
 
 download_sample() {

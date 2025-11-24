@@ -1,77 +1,56 @@
-## Model pipeline (data → landmarks → training → export)
+## How2Sign pipeline (data → landmarks → training → export)
 
-This folder keeps the offline pipelines so we can download datasets, extract landmarks, and train/export light models without touching `src/` until artifacts are ready.
+This folder now targets How2Sign end-to-end for Apple Silicon: ingest realigned CSVs, extract MediaPipe landmarks (pose+hands+face), train a sentence-level encoder, export ONNX, and build a retrieval index.
 
-### Prereqs
-- Python 3.10+ recommended.
-- `ffmpeg` available on PATH (decode videos, downsample).
-- `bash`, `curl`, `unzip`.
-- (Optional GPU) NVIDIA/CUDA for faster TF training; otherwise CPU works, slower.
+### Prereqs (Apple Silicon-friendly)
+- Python 3.10+; `ffmpeg` on PATH.
+- Install deps with `uv pip install -r model/requirements.txt` (uses `tensorflow-macos` + `tensorflow-metal`).
+- `huggingface_hub` included for WLASL fallback but unused in this flow.
 
-### Quickstart
-```bash
-# with uv (preferred)
-uv venv .venv
-source .venv/bin/activate
-uv pip install -r model/requirements.txt
-
-# alternatively, plain venv/pip:
-# python -m venv .venv && source .venv/bin/activate
-# pip install -r model/requirements.txt
-
-# 1) Download datasets (pick targets to keep downloads lean)
-#    WLASL uses Hugging Face by default (Voxel51/WLASL); set WLASL_HF_REPO to override.
-bash model/download_data.sh --targets wlasl,fingerspelling,sample
-
-# 2) Build WLASL label manifest (labels.csv + labels.json)
-python model/build_wlasl_manifest.py
-
-# 3) Extract landmarks to NPZ/MSGPack
-python model/extract_landmarks.py \
-  --raw-root data/raw \
-  --out-root data/processed \
-  --fps 25 \
-  --max-frames 256 \
-  --dataset wlasl \
-  --label-csv data/raw/wlasl/labels.csv
-
-# 4) Train boundary detector (streaming TCN-lite)
-python model/train_boundary.py \
-  --data-root data/processed \
-  --out-dir model/artifacts/boundary
-
-# 5) Train sign classifier (shallow transformer/BiLSTM)
-python model/train_sign.py \
-  --data-root data/processed \
-  --out-dir model/artifacts/sign \
-  --labels-json data/raw/wlasl/labels.json
-
-# 6) Export to ONNX for the web runtime (+ labels.txt)
-python model/export_onnx.py \
-  --keras-path model/artifacts/sign/sign.keras \
-  --labels data/raw/wlasl/labels.json \
-  --out-onnx public/models/asl-student.onnx \
-  --out-labels public/models/asl-labels.txt
-
-# 7) Copy/commit exported models (ONNX/TF.js/TFLite) + vocab/lm JSONs to public/models.
+### Raw data layout
+```
+data/raw/how2sign/
+  train.csv
+  validation.csv
+  test.csv
+  train/
+    video/*.mp4
+    json/<SENTENCE_NAME>/*_keypoints.json
+  validation/
+    video/*.mp4
+    json/<SENTENCE_NAME>/*_keypoints.json
+  test/
+    video/*.mp4
+    json/<SENTENCE_NAME>/*_keypoints.json
+  train-original.csv (optional fallback)
+  validation-original.csv (optional fallback)
+  test-original.csv (optional fallback)
 ```
 
-### Data layout
-- Raw downloads: `data/raw/{wlasl,how2sign,fingerspelling,sample}/...`
-- Processed (landmarks): `data/processed/{split}/clip-id.npz` with keys:
-  - `coords`: float32 `[T, J, 3]` normalized (root at wrist/neck; scale by shoulder width)
-  - `deltas`: float32 `[T, J, 3]` velocity/accel
-  - `mask`: bool `[T]`
-  - `label`: int gloss id
-  - `meta`: JSON-serialized bytes (fps, source clip)
-- Artifacts: `model/artifacts/{boundary,sign}/` containing:
-  - `model.json`, `weights.bin` (TF.js graph model)
-  - `model.tflite` (int8 optional)
-  - `vocab.json`, `lm.json` (shared between models)
-  - `labels.txt` (ordered class labels for ONNX/web)
+### Pipeline
+```bash
+# 0) venv + deps (Apple Silicon)
+uv venv .venv && source .venv/bin/activate
+uv pip install -r model/requirements.txt
+
+# 1) Run the pipeline via Makefile (manifest -> extract -> train -> export -> index)
+make -C model all
+
+# Or step-by-step:
+make -C model manifest
+make -C model extract-train extract-validation  # add extract-test if needed
+make -C model train
+make -C model export
+make -C model index
+```
+
+### Outputs
+- Processed landmarks: `data/processed/how2sign/{train,validation,test}/*.npz` with `coords, deltas, mask, label, meta`.
+- Models: `model/artifacts/how2sign/{how2sign.keras, encoder.keras, model.tflite, labels.txt, meta.json}`.
+- ONNX: `public/models/how2sign.onnx`, `public/models/how2sign-labels.txt`.
+- Index: `public/models/how2sign_index/{embeddings.npy,label_ids.npy,meta.json}`.
 
 ### Notes
-- Downloads are large; use `--targets sample` first to validate the pipeline.
-- WLASL videos are pulled from Hugging Face by default (`Voxel51/WLASL`). Install `huggingface-cli` or `pip install huggingface_hub` before running the downloader; override the mirror with `WLASL_HF_REPO` and `WLASL_HF_REVISION` if desired.
-- Kaggle fingerspelling needs `KAGGLE_USERNAME` and `KAGGLE_KEY` env vars set.
-- We purposely keep training scripts minimal and light (<5M params) for browser use.
+- Realigned CSVs are primary; `--use-original-fallback` in `build_how2sign_manifest.py` will fall back to `*-original.csv` for missing assets.
+- Boundary detection is omitted since clips are sentence-level; add back only if you need over-trim/under-trim robustness.
+- Keep frame caps and normalization consistent with the extraction script for best web runtime parity.
