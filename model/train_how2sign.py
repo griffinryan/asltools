@@ -30,6 +30,7 @@ def parse_args() -> argparse.Namespace:
   ap.add_argument("--batch-size", type=int, default=8)
   ap.add_argument("--learning-rate", type=float, default=1e-3)
   ap.add_argument("--allow-gpu", action="store_true", help="Use GPU if available (disabled by default for stability)")
+  ap.add_argument("--skip-tflite", action="store_true", help="Skip TFLite export (useful if converter crashes on this platform)")
   return ap.parse_args()
 
 
@@ -142,11 +143,15 @@ def train() -> int:
   print(f"Saved classifier to {keras_path}")
   print(f"Saved encoder to {encoder_path}")
 
-  converter = tf.lite.TFLiteConverter.from_keras_model(model)
-  converter.optimizations = [tf.lite.Optimize.DEFAULT]
-  tflite_model = converter.convert()
-  (args.out_dir / "model.tflite").write_bytes(tflite_model)
-  print(f"Saved TFLite model to {args.out_dir/'model.tflite'}")
+  if not args.skip_tflite:
+    try:
+      converter = tf.lite.TFLiteConverter.from_keras_model(model)
+      converter.optimizations = [tf.lite.Optimize.DEFAULT]
+      tflite_model = converter.convert()
+      (args.out_dir / "model.tflite").write_bytes(tflite_model)
+      print(f"Saved TFLite model to {args.out_dir/'model.tflite'}")
+    except Exception as exc:  # noqa: BLE001
+      print(f"[warn] TFLite conversion failed: {exc}")
 
   labels = maybe_load_labels(args.labels_json, num_classes)
   if labels:
