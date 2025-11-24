@@ -4,8 +4,12 @@ import { ensureCrossOriginIsolation } from '../lib/coop-coep';
 import { TasksTracker } from '../tracking/mediapipe-tasks-tracker';
 import type { Tracker } from '../tracking/tracker';
 import { sampleVocabulary } from '../vocab/sample';
+import type { RecognizerOutboundMessage } from '../recognition/types';
+import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
+
+const DEFAULT_LABELS = ['HELLO', 'FRIEND', 'THANK-YOU', 'WHAT', 'PLEASE', 'YES', 'NO'];
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
@@ -15,6 +19,11 @@ export class App {
   private tracker: Tracker | null = null;
   private phraseBuilder: PhraseBuilder | null = null;
   private phraseUI: PhraseUI | null = null;
+  private recognizer: Worker | null = null;
+  private lastLatencyMs: number | null = null;
+  private rag: RagHelper | null = null;
+  private ragContext: { title: string; body: string } | null = null;
+  private lastGlossId: string | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -43,8 +52,10 @@ export class App {
       sabEl: document.getElementById('sab'),
       trackerStateEl: document.getElementById('trackerState')
     });
-    this.phraseBuilder = new PhraseBuilder(this.tracker.getBuffers());
+    this.phraseBuilder = new PhraseBuilder();
     this.phraseUI = new PhraseUI();
+    this.rag = new RagHelper();
+    this.startRecognizerWorker(this.tracker.getBuffers());
 
     await this.tracker.initialize();
     this.hud.setSharedArrayBufferStatus(
@@ -60,6 +71,16 @@ export class App {
     if (this.running) return;
 
     await this.tracker.start();
+    this.recognizer?.postMessage({
+      type: 'init',
+      buffers: this.tracker.getBuffers(),
+      config: {
+        maxHz: 18,
+        minConfidence: 0.45,
+        modelUrl: '/models/asl-student.onnx',
+        labels: DEFAULT_LABELS
+      }
+    });
     this.running = true;
     this.lastFrame = performance.now();
     this.hud?.setTrackerState('running');
@@ -71,6 +92,7 @@ export class App {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
     this.hud?.setTrackerState('idle');
+    this.recognizer?.postMessage({ type: 'stop' });
   }
 
   private frame = (timestamp: number) => {
@@ -94,9 +116,51 @@ export class App {
     }
 
     if (this.phraseBuilder && this.phraseUI) {
-      const snapshot = this.phraseBuilder.update(timestamp);
-      this.phraseUI.render(snapshot);
+      const snapshot = this.phraseBuilder.snapshot(timestamp);
+      this.maybeUpdateContext(snapshot);
+      this.phraseUI.render(snapshot, this.lastLatencyMs ?? undefined, this.ragContext ?? undefined);
     }
     this.rafId = requestAnimationFrame(this.frame);
   };
+
+  private maybeUpdateContext(snapshot: ReturnType<PhraseBuilder['snapshot']>): void {
+    if (!this.rag) return;
+    const top = snapshot.topGlosses[0];
+    if (!top) return;
+    if (top.id === this.lastGlossId) return;
+    this.lastGlossId = top.id;
+    void this.rag.lookup(top.id).then((res) => {
+      if (!res) {
+        this.ragContext = null;
+        return;
+      }
+      const example = res.entry.examples?.[0] ?? '';
+      const notes = res.entry.notes ?? '';
+      const body = [res.entry.english.join(', '), notes, example].filter(Boolean).join(' • ');
+      this.ragContext = { title: res.entry.gloss, body };
+    });
+  }
+
+  private startRecognizerWorker(buffers: ReturnType<Tracker['getBuffers']>): void {
+    const workerUrl = new URL('../recognition/asl-recognizer.worker.ts', import.meta.url);
+    this.recognizer = new Worker(workerUrl, { type: 'module' });
+    this.recognizer.addEventListener('message', (event: MessageEvent<RecognizerOutboundMessage>) => {
+      if (event.data.type === 'hypotheses' && this.phraseBuilder) {
+        this.phraseBuilder.ingest(event.data.at, event.data.hypotheses);
+        if (event.data.hypotheses[0]) {
+          this.lastLatencyMs = event.data.hypotheses[0].latencyMs;
+        }
+      }
+    });
+    this.recognizer.postMessage({
+      type: 'init',
+      buffers,
+      config: {
+        maxHz: 18,
+        minConfidence: 0.45,
+        modelUrl: '/models/asl-student.onnx',
+        labels: DEFAULT_LABELS
+      }
+    });
+  }
 }
