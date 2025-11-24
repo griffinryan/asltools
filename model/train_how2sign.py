@@ -73,9 +73,8 @@ def load_split(split_dir: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int
 def make_model(feat_dim: int, num_classes: int) -> Tuple[keras.Model, keras.Model]:
   inp = layers.Input(shape=(None, feat_dim), name="seq")
   x = layers.Masking()(inp)
-  x = layers.Bidirectional(layers.LSTM(256, return_sequences=True))(x)
-  x = layers.Bidirectional(layers.LSTM(128, return_sequences=True))(x)
-  x = layers.GlobalAveragePooling1D()(x)
+  x = layers.Bidirectional(layers.GRU(256, return_sequences=True, dropout=0.2, recurrent_dropout=0.0))(x)
+  x = layers.Bidirectional(layers.GRU(128, return_sequences=False, dropout=0.2, recurrent_dropout=0.0))(x)
   x = layers.Dropout(0.3)(x)
   emb = layers.Dense(256, activation="relu", name="embedding")(x)
   out = layers.Dense(num_classes, activation="softmax", name="logits")(emb)
