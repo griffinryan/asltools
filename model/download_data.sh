@@ -17,6 +17,9 @@ Targets:
   sample          Tiny sample bundle to test the pipeline
 
 Environment:
+  WLASL_HF_REPO                Override Hugging Face dataset repo (default: Voxel51/WLASL)
+  WLASL_HF_REVISION            Optional revision/branch for the Hugging Face repo
+  WLASL_HF_PATTERNS            Space-separated allow patterns passed to huggingface download
   KAGGLE_USERNAME / KAGGLE_KEY  Required for Kaggle downloads.
   SAMPLE_URL                    Override sample URL (zip with few mp4s + labels).
 
@@ -44,17 +47,55 @@ IFS=',' read -ra TARGET_LIST <<< "${TARGETS}"
 
 download_wlasl() {
   local dst="${RAW_DIR}/wlasl"
+  local hf_repo="${WLASL_HF_REPO:-Voxel51/WLASL}"
+  local hf_revision="${WLASL_HF_REVISION:-}"
+  local hf_patterns="${WLASL_HF_PATTERNS:-data/**/*.mp4 metadata.json samples.json frames.json fiftyone.yml}"
+  local hf_dir="${dst}/videos"
   mkdir -p "${dst}"
   echo "[wlasl] Fetching metadata..."
   curl -L "https://raw.githubusercontent.com/dxli94/WLASL/master/start_kit/metadata/WLASL_v0.3.json" -o "${dst}/WLASL_v0.3.json"
   echo "[wlasl] Downloading example split (train_val_list.txt)..."
   curl -L "https://raw.githubusercontent.com/dxli94/WLASL/master/start_kit/train_val_list.txt" -o "${dst}/train_val_list.txt"
-  echo "[wlasl] Videos are large and numerous. Add or mirror download links under ${dst}/videos.txt"
-  if [[ ! -f "${dst}/videos.txt" ]]; then
-    cat > "${dst}/videos.txt" <<'VIDS'
-# Populate with URL per line to mirror actual mp4s if you have access.
-VIDS
+  echo "[wlasl] Downloading videos from Hugging Face (${hf_repo})..."
+  mkdir -p "${hf_dir}"
+
+  if command -v huggingface-cli >/dev/null 2>&1; then
+    # Prefer CLI if available.
+    read -ra pattern_arr <<< "${hf_patterns}"
+    huggingface-cli download "${hf_repo}" \
+      --repo-type dataset \
+      ${hf_revision:+--revision "${hf_revision}"} \
+      --local-dir "${hf_dir}" \
+      --local-dir-use-symlinks False \
+      --allow-patterns "${pattern_arr[@]}"
+  else
+    HF_PATTERNS="${hf_patterns}" DST="${hf_dir}" HF_REPO="${hf_repo}" HF_REVISION="${hf_revision}" python - <<'PY'
+import os
+import sys
+
+try:
+  from huggingface_hub import snapshot_download
+except ImportError:
+  sys.exit("[wlasl] huggingface_hub missing; install it with `pip install huggingface_hub` or add huggingface-cli to PATH.")
+
+repo = os.environ["HF_REPO"]
+revision = os.environ.get("HF_REVISION") or None
+patterns = os.environ.get("HF_PATTERNS", "data/**/*.mp4").split()
+dst = os.environ["DST"]
+
+print(f"[wlasl] Using huggingface_hub to download {repo} (revision={revision or 'main'})...")
+snapshot_download(
+  repo_id=repo,
+  repo_type="dataset",
+  revision=revision,
+  local_dir=dst,
+  local_dir_use_symlinks=False,
+  allow_patterns=patterns,
+)
+PY
   fi
+
+  echo "[wlasl] Videos stored under ${hf_dir}. Override WLASL_HF_REPO if you want a different mirror."
 }
 
 download_fingerspelling() {

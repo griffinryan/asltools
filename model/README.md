@@ -20,6 +20,7 @@ uv pip install -r model/requirements.txt
 # pip install -r model/requirements.txt
 
 # 1) Download datasets (pick targets to keep downloads lean)
+#    WLASL uses Hugging Face by default (Voxel51/WLASL); set WLASL_HF_REPO to override.
 bash model/download_data.sh --targets wlasl,fingerspelling,sample
 
 # 2) Build WLASL label manifest (labels.csv + labels.json)
@@ -71,5 +72,6 @@ python model/export_onnx.py \
 
 ### Notes
 - Downloads are large; use `--targets sample` first to validate the pipeline.
+- WLASL videos are pulled from Hugging Face by default (`Voxel51/WLASL`). Install `huggingface-cli` or `pip install huggingface_hub` before running the downloader; override the mirror with `WLASL_HF_REPO` and `WLASL_HF_REVISION` if desired.
 - Kaggle fingerspelling needs `KAGGLE_USERNAME` and `KAGGLE_KEY` env vars set.
 - We purposely keep training scripts minimal and light (<5M params) for browser use.
