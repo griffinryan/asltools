@@ -13,10 +13,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
+
+# Force CPU graph to avoid Metal/GPU graph quirks on macOS.
+os.environ.setdefault("MEDIAPIPE_DISABLE_GPU", "1")
 
 import cv2
 import mediapipe as mp
