@@ -49,6 +49,9 @@ def load_split_rows(raw_root: Path, split: str, source: str) -> List[Row]:
   with csv_path.open() as f:
     reader = csv.DictReader(f, delimiter="\t")
     for r in reader:
+      # Handle original vs realigned column names
+      start_key = "START_REALIGNED" if "START_REALIGNED" in reader.fieldnames else "START"
+      end_key = "END_REALIGNED" if "END_REALIGNED" in reader.fieldnames else "END"
       rows.append(
           Row(
               split=split,
@@ -56,8 +59,8 @@ def load_split_rows(raw_root: Path, split: str, source: str) -> List[Row]:
               video_name=r["VIDEO_NAME"],
               sentence_id=r["SENTENCE_ID"],
               sentence_name=r["SENTENCE_NAME"],
-              start=float(r["START_REALIGNED"]),
-              end=float(r["END_REALIGNED"]),
+              start=float(r[start_key]),
+              end=float(r[end_key]),
               transcript=r["SENTENCE"],
               source=source,
           )
