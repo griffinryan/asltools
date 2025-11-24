@@ -39,7 +39,7 @@ make -C model all
 # Or step-by-step:
 make -C model manifest
 make -C model extract-train extract-validation  # add extract-test if needed
-make -C model train
+make -C model train        # add TRAIN_EXTRA_ARGS="--allow-gpu" to enable GPU if desired
 make -C model export
 make -C model index
 ```
@@ -55,3 +55,4 @@ make -C model index
 - Extraction defaults to the provided OpenPose keypoints (no MediaPipe decode needed) and maps body25 + hands into the runtime pose+hands layout with shoulder-centered normalization.
 - Boundary detection is omitted since clips are sentence-level; add back only if you need over-trim/under-trim robustness.
 - Keep frame caps and normalization consistent with the extraction script for best web runtime parity.
+- Training runs on CPU by default for stability on Apple Silicon; pass `TRAIN_EXTRA_ARGS="--allow-gpu"` to the Makefile if you want to try GPU (metal) execution.

@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Dict, List, Tuple
+
+# Default to CPU to avoid Metal/GPU issues on macOS; enable via --allow-gpu.
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import numpy as np
 import tensorflow as tf
@@ -24,6 +29,7 @@ def parse_args() -> argparse.Namespace:
   ap.add_argument("--epochs", type=int, default=10)
   ap.add_argument("--batch-size", type=int, default=8)
   ap.add_argument("--learning-rate", type=float, default=1e-3)
+  ap.add_argument("--allow-gpu", action="store_true", help="Use GPU if available (disabled by default for stability)")
   return ap.parse_args()
 
 
@@ -96,6 +102,13 @@ def maybe_load_labels(labels_json: Path, num_classes: int) -> List[str]:
 def train() -> int:
   args = parse_args()
   args.out_dir.mkdir(parents=True, exist_ok=True)
+
+  if not args.allow_gpu:
+    try:
+      tf.config.set_visible_devices([], "GPU")
+      print("[info] GPU disabled; training on CPU")
+    except Exception:  # noqa: BLE001
+      pass
 
   train_feats, train_mask, train_labels, feat_dim, _ = load_split(args.data_root / args.train_split)
   val_feats, val_mask, val_labels, _, _ = load_split(args.data_root / args.val_split)
