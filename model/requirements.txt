@@ -1,6 +1,5 @@
 numpy>=1.24,<2.0
 tqdm>=4.66
-mediapipe>=0.10
 opencv-python>=4.8
 tensorflow-macos>=2.14 ; sys_platform == "darwin" and platform_machine == "arm64"
 tensorflow-metal>=1.1 ; sys_platform == "darwin" and platform_machine == "arm64"

@@ -19,11 +19,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
-# Force CPU graph to avoid Metal/GPU graph quirks on macOS.
+# Force CPU graph to avoid Metal/GPU graph quirks on macOS when Mediapipe is used.
 os.environ.setdefault("MEDIAPIPE_DISABLE_GPU", "1")
 
 import cv2
-import mediapipe as mp
 import numpy as np
 from tqdm import tqdm
 
@@ -50,6 +49,7 @@ def parse_args() -> argparse.Namespace:
   ap.add_argument("--label-csv", type=Path, default=None, help="Optional CSV with filename,label,start,end")
   ap.add_argument("--dataset", type=str, default=None, help="Dataset subfolder (e.g., how2sign)")
   ap.add_argument("--split", type=str, default=None, help="Optional split subfolder (e.g., train, validation, test)")
+  ap.add_argument("--use-openpose-json", action="store_true", help="Read OpenPose keypoints instead of decoding video (default for How2Sign)")
   return ap.parse_args()
 
 
@@ -83,6 +83,121 @@ def iter_videos_in_base(base: Path) -> List[Path]:
   return sorted(videos)
 
 
+# ----------------------
+# OpenPose JSON ingestion
+# ----------------------
+
+BODY25_TO_MP33 = {
+    0: 0,   # nose
+    1: 1,   # neck -> approximate to left eye inner (placeholder center)
+    2: 12,  # right shoulder
+    3: 14,  # right elbow
+    4: 16,  # right wrist
+    5: 11,  # left shoulder
+    6: 13,  # left elbow
+    7: 15,  # left wrist
+    8: 24,  # mid hip -> map to right hip
+    9: 24,  # right hip
+    10: 26,  # right knee
+    11: 28,  # right ankle
+    12: 23,  # left hip
+    13: 25,  # left knee
+    14: 27,  # left ankle
+    15: 7,   # right eye
+    16: 2,   # left eye
+    17: 8,   # right ear
+    18: 3,   # left ear
+}
+
+
+def map_openpose_frame(body: np.ndarray, lhand: np.ndarray, rhand: np.ndarray) -> np.ndarray:
+  pose33 = np.zeros((POSE_LANDMARKS, 3), dtype=np.float32)
+  for src_idx, dst_idx in BODY25_TO_MP33.items():
+    if src_idx < body.shape[0] and body[src_idx, 2] > 0:
+      pose33[dst_idx, :2] = body[src_idx, :2]
+      pose33[dst_idx, 2] = body[src_idx, 2]
+  left = np.zeros((HAND_LANDMARKS, 3), dtype=np.float32)
+  right = np.zeros((HAND_LANDMARKS, 3), dtype=np.float32)
+  if lhand.shape[0] >= HAND_LANDMARKS:
+    left[:, :2] = lhand[:HAND_LANDMARKS, :2]
+    left[:, 2] = lhand[:HAND_LANDMARKS, 2]
+  if rhand.shape[0] >= HAND_LANDMARKS:
+    right[:, :2] = rhand[:HAND_LANDMARKS, :2]
+    right[:, 2] = rhand[:HAND_LANDMARKS, 2]
+  return np.concatenate([pose33, left, right], axis=0)
+
+
+def load_openpose_clip(json_dir: Path, max_frames: int) -> np.ndarray:
+  files = sorted(json_dir.glob("*_keypoints.json"))
+  frames: List[np.ndarray] = []
+  for path in files:
+    with path.open() as f:
+      data = json.load(f)
+    people = data.get("people", [])
+    if not people:
+      continue
+    person = people[0]
+    body = np.array(person.get("pose_keypoints_2d", []), dtype=np.float32).reshape(-1, 3)
+    lhand = np.array(person.get("hand_left_keypoints_2d", []), dtype=np.float32).reshape(-1, 3)
+    rhand = np.array(person.get("hand_right_keypoints_2d", []), dtype=np.float32).reshape(-1, 3)
+    stacked = map_openpose_frame(body, lhand, rhand)
+    stacked = normalize_landmarks(stacked)
+    frames.append(stacked)
+    if len(frames) >= max_frames:
+      break
+  if not frames:
+    raise RuntimeError(f"No frames decoded for {json_dir}")
+  return np.stack(frames, axis=0)
+
+
+def process_openpose_split(args: argparse.Namespace, out_base: Path) -> None:
+  import csv
+
+  label_csv = args.label_csv
+  if label_csv is None or not label_csv.exists():
+    raise SystemExit("Label CSV required for OpenPose path")
+
+  rows: List[dict] = []
+  with label_csv.open() as f:
+    reader = csv.DictReader(f)
+    for row in reader:
+      if args.split and row.get("split") != args.split:
+        continue
+      rows.append(row)
+
+  json_root = args.raw_root / args.dataset / args.split / "json"
+  print(f"Found {len(rows)} rows for split {args.split}. JSON root: {json_root}")
+
+  for row in tqdm(rows):
+    filename = row["filename"]
+    stem = filename.replace(".mp4", "")
+    json_dir = json_root / stem
+    if not json_dir.exists():
+      print(f"[warn] missing json dir for {stem}")
+      continue
+    out_path = out_base / f"{stem}.npz"
+    if out_path.exists():
+      continue
+    try:
+      coords_np = load_openpose_clip(json_dir, args.max_frames)
+      deltas_np = compute_deltas(coords_np)
+      mask = np.ones((coords_np.shape[0],), dtype=bool)
+      label_id = int(row.get("label_id", -1))
+      meta = {
+          "source": str(json_dir),
+          "frames": int(coords_np.shape[0]),
+          "label": int(label_id),
+          "split": row.get("split", ""),
+          "sentence_id": row.get("sentence_id", ""),
+          "video_id": row.get("video_id", ""),
+      }
+      np.savez_compressed(out_path, coords=coords_np, deltas=deltas_np, mask=mask, label=label_id, meta=json.dumps(meta))
+    except Exception as exc:  # noqa: BLE001
+      print(f"[warn] failed on {stem}: {exc}", file=sys.stderr)
+
+  print(f"Done. Processed clips in {out_base}")
+
+
 def normalize_landmarks(coords: np.ndarray) -> np.ndarray:
   """Root at neck (mid shoulders) if available, otherwise wrist; scale by shoulder width."""
   pose = coords[:POSE_LANDMARKS]
@@ -103,6 +218,8 @@ def compute_deltas(coords: np.ndarray) -> np.ndarray:
 
 
 def process_clip(path: Path, fps: int, max_frames: int, label: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+  import mediapipe as mp  # Local import to avoid dependency when using OpenPose path.
+
   cap = cv2.VideoCapture(str(path))
   src_fps = cap.get(cv2.CAP_PROP_FPS) or fps
   sample_every = max(1, int(round(src_fps / fps)))
@@ -166,33 +283,39 @@ def process_clip(path: Path, fps: int, max_frames: int, label: int) -> Tuple[np.
 
 def main() -> int:
   args = parse_args()
-  labels = load_labels(args.label_csv)
-  base = args.raw_root / args.dataset if args.dataset else args.raw_root
-  if args.split:
-    base = base / args.split
-  videos = iter_videos_in_base(base)
   out_base = args.out_root / (args.dataset or "all")
   if args.split:
     out_base = out_base / args.split
   out_base.mkdir(parents=True, exist_ok=True)
 
-  print(f"Found {len(videos)} videos under {base}")
+  if args.use_openpose_json:
+    if not args.dataset or not args.split:
+      raise SystemExit("OpenPose path requires --dataset and --split")
+    process_openpose_split(args, out_base)
+  else:
+    labels = load_labels(args.label_csv)
+    base = args.raw_root / args.dataset if args.dataset else args.raw_root
+    if args.split:
+      base = base / args.split
+    videos = iter_videos_in_base(base)
 
-  for path in tqdm(videos):
-    fname = path.name
-    label = labels.get(fname, ClipMeta(path, -1, 0.0, -1.0)).label if labels else -1
-    stem = path.stem
-    out_path = out_base / f"{stem}.npz"
-    if out_path.exists():
-      continue
-    try:
-      coords, deltas, mask, meta = process_clip(path, args.fps, args.max_frames, label)
-    except Exception as exc:  # noqa: BLE001
-      print(f"[warn] failed on {path}: {exc}", file=sys.stderr)
-      continue
-    np.savez_compressed(out_path, coords=coords, deltas=deltas, mask=mask, label=label, meta=json.dumps(meta))
+    print(f"Found {len(videos)} videos under {base}")
 
-  print(f"Done. Processed clips in {out_base}")
+    for path in tqdm(videos):
+      fname = path.name
+      label = labels.get(fname, ClipMeta(path, -1, 0.0, -1.0)).label if labels else -1
+      stem = path.stem
+      out_path = out_base / f"{stem}.npz"
+      if out_path.exists():
+        continue
+      try:
+        coords, deltas, mask, meta = process_clip(path, args.fps, args.max_frames, label)
+      except Exception as exc:  # noqa: BLE001
+        print(f"[warn] failed on {path}: {exc}", file=sys.stderr)
+        continue
+      np.savez_compressed(out_path, coords=coords, deltas=deltas, mask=mask, label=label, meta=json.dumps(meta))
+
+    print(f"Done. Processed clips in {out_base}")
   return 0
 
 

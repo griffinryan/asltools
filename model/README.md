@@ -27,7 +27,7 @@ data/raw/how2sign/
   test-original.csv (optional fallback)
 ```
 
-### Pipeline
+### Pipeline (OpenPose keypoints → runtime layout)
 ```bash
 # 0) venv + deps (Apple Silicon)
 uv venv .venv && source .venv/bin/activate
@@ -52,5 +52,6 @@ make -C model index
 
 ### Notes
 - Realigned CSVs are primary; `--use-original-fallback` in `build_how2sign_manifest.py` will fall back to `*-original.csv` for missing assets.
+- Extraction defaults to the provided OpenPose keypoints (no MediaPipe decode needed) and maps body25 + hands into the runtime pose+hands layout with shoulder-centered normalization.
 - Boundary detection is omitted since clips are sentence-level; add back only if you need over-trim/under-trim robustness.
 - Keep frame caps and normalization consistent with the extraction script for best web runtime parity.

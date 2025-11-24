@@ -8,6 +8,7 @@ ONNX ?= $(ROOT)/public/models/how2sign.onnx
 LABELS_TXT ?= $(ROOT)/public/models/how2sign-labels.txt
 INDEX_DIR ?= $(ROOT)/public/models/how2sign_index
 EXTRACT_FLAGS ?= --fps 25 --max-frames 256
+EXTRACT_MODE ?= --use-openpose-json
 
 MANIFEST_CSV := $(RAW_ROOT)/labels.csv
 MANIFEST_JSON := $(RAW_ROOT)/labels.json
@@ -20,13 +21,13 @@ manifest:
 	$(PY) $(ROOT)/model/build_how2sign_manifest.py --raw-root $(RAW_ROOT)
 
 extract-train: manifest
-	$(PY) $(ROOT)/model/extract_landmarks.py --raw-root $(RAW_BASE) --out-root $(ROOT)/data/processed --dataset how2sign --split train --label-csv $(MANIFEST_CSV) $(EXTRACT_FLAGS)
+	$(PY) $(ROOT)/model/extract_landmarks.py --raw-root $(RAW_BASE) --out-root $(ROOT)/data/processed --dataset how2sign --split train --label-csv $(MANIFEST_CSV) $(EXTRACT_MODE) $(EXTRACT_FLAGS)
 
 extract-validation: manifest
-	$(PY) $(ROOT)/model/extract_landmarks.py --raw-root $(RAW_BASE) --out-root $(ROOT)/data/processed --dataset how2sign --split validation --label-csv $(MANIFEST_CSV) $(EXTRACT_FLAGS)
+	$(PY) $(ROOT)/model/extract_landmarks.py --raw-root $(RAW_BASE) --out-root $(ROOT)/data/processed --dataset how2sign --split validation --label-csv $(MANIFEST_CSV) $(EXTRACT_MODE) $(EXTRACT_FLAGS)
 
 extract-test: manifest
-	$(PY) $(ROOT)/model/extract_landmarks.py --raw-root $(RAW_BASE) --out-root $(ROOT)/data/processed --dataset how2sign --split test --label-csv $(MANIFEST_CSV) $(EXTRACT_FLAGS)
+	$(PY) $(ROOT)/model/extract_landmarks.py --raw-root $(RAW_BASE) --out-root $(ROOT)/data/processed --dataset how2sign --split test --label-csv $(MANIFEST_CSV) $(EXTRACT_MODE) $(EXTRACT_FLAGS)
 
 train: extract-train extract-validation
 	$(PY) $(ROOT)/model/train_how2sign.py --data-root $(PROC_ROOT) --train-split train --val-split validation --out-dir $(OUT_DIR) --labels-json $(MANIFEST_JSON)
