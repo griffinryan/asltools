@@ -42,18 +42,24 @@ make -C model extract-train extract-validation  # add extract-test if needed
 make -C model train        # add TRAIN_EXTRA_ARGS="--allow-gpu" to enable GPU if desired
 make -C model export
 make -C model index
+
+# Contrastive (RAG-friendly) pipeline:
+make -C model manifest
+make -C model extract-train extract-validation
+make -C model train-contrastive                 # add CONTRASTIVE_EXTRA_ARGS="--epochs 5 --max-train 2000 --max-val 500" for a quick smoke
+make -C model export-encoder                    # exports video encoder ONNX for webapp
+make -C model index-contrastive                 # builds retrieval index with encoder
 ```
 
 ### Outputs
 - Processed landmarks: `data/processed/how2sign/{train,validation,test}/*.npz` with `coords, deltas, mask, label, meta`.
-- Models: `model/artifacts/how2sign/{how2sign.keras, encoder.keras, model.tflite, labels.txt, meta.json}`.
-- ONNX: `public/models/how2sign.onnx`, `public/models/how2sign-labels.txt`.
-- Index: `public/models/how2sign_index/{embeddings.npy,label_ids.npy,meta.json}`.
+- Classification (legacy): `model/artifacts/how2sign/{how2sign.keras, encoder.keras, labels.txt, meta.json}`; ONNX: `public/models/how2sign.onnx`.
+- Contrastive (RAG): `model/artifacts/how2sign_contrastive/{video_encoder.keras, text_encoder.keras, vocab.json}`; ONNX: `public/models/how2sign-encoder.onnx`; Index: `public/models/how2sign_index/{embeddings.npy,label_ids.npy,meta.json}`.
 
 ### Notes
 - Realigned CSVs are primary; `--use-original-fallback` in `build_how2sign_manifest.py` will fall back to `*-original.csv` for missing assets.
 - Extraction defaults to the provided OpenPose keypoints (no MediaPipe decode needed) and maps body25 + hands into the runtime pose+hands layout with shoulder-centered normalization.
 - Boundary detection is omitted since clips are sentence-level; add back only if you need over-trim/under-trim robustness.
 - Keep frame caps and normalization consistent with the extraction script for best web runtime parity.
-- Training runs on CPU by default for stability on Apple Silicon; pass `TRAIN_EXTRA_ARGS="--allow-gpu"` to the Makefile if you want to try GPU (metal) execution.
-- The model uses GRUs configured to avoid CuDNN kernels so ONNX export succeeds; rerun training/export after pulling these changes.
+- Training runs on CPU by default for stability on Apple Silicon; pass `TRAIN_EXTRA_ARGS="--allow-gpu"` or `CONTRASTIVE_EXTRA_ARGS="--allow-gpu"` to try GPU (metal).
+- Classification model uses GRUs configured to avoid CuDNN kernels so ONNX export succeeds. Prefer the contrastive pipeline for RAG/retrieval use cases.
