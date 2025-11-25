@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -63,6 +64,13 @@ def sanity_check(onnx_path: Path, input_shape: List[int]) -> None:
 
 
 def main() -> int:
+  # Disable GPU to avoid accidental CuDNN kernels during export.
+  os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+  try:
+    tf.config.set_visible_devices([], "GPU")
+  except Exception:  # noqa: BLE001
+    pass
+
   args = parse_args()
   model = tf.keras.models.load_model(args.keras_path)
   export_to_onnx(model, args.out_onnx, args.opset)

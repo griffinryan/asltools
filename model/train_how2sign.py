@@ -73,8 +73,31 @@ def load_split(split_dir: Path) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int
 def make_model(feat_dim: int, num_classes: int) -> Tuple[keras.Model, keras.Model]:
   inp = layers.Input(shape=(None, feat_dim), name="seq")
   x = layers.Masking()(inp)
-  x = layers.Bidirectional(layers.GRU(256, return_sequences=True, dropout=0.2, recurrent_dropout=0.0))(x)
-  x = layers.Bidirectional(layers.GRU(128, return_sequences=False, dropout=0.2, recurrent_dropout=0.0))(x)
+  # Force non-CuDNN kernels for ONNX export by using recurrent_dropout and reset_after=False.
+  x = layers.Bidirectional(
+      layers.GRU(
+          256,
+          return_sequences=True,
+          dropout=0.2,
+          recurrent_dropout=0.1,
+          reset_after=False,
+          implementation=2,
+          activation="tanh",
+          recurrent_activation="sigmoid",
+      )
+  )(x)
+  x = layers.Bidirectional(
+      layers.GRU(
+          128,
+          return_sequences=False,
+          dropout=0.2,
+          recurrent_dropout=0.1,
+          reset_after=False,
+          implementation=2,
+          activation="tanh",
+          recurrent_activation="sigmoid",
+      )
+  )(x)
   x = layers.Dropout(0.3)(x)
   emb = layers.Dense(256, activation="relu", name="embedding")(x)
   out = layers.Dense(num_classes, activation="softmax", name="logits")(emb)

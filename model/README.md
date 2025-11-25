@@ -56,3 +56,4 @@ make -C model index
 - Boundary detection is omitted since clips are sentence-level; add back only if you need over-trim/under-trim robustness.
 - Keep frame caps and normalization consistent with the extraction script for best web runtime parity.
 - Training runs on CPU by default for stability on Apple Silicon; pass `TRAIN_EXTRA_ARGS="--allow-gpu"` to the Makefile if you want to try GPU (metal) execution.
+- The model uses GRUs configured to avoid CuDNN kernels so ONNX export succeeds; rerun training/export after pulling these changes.
