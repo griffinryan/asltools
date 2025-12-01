@@ -53,6 +53,7 @@ make -C model export-contrastive-classifier # export logits ONNX + labels
 - Classification (gloss logits): `model/artifacts/how2sign_contrastive/classifier.keras`; ONNX logits: `public/models/how2sign.onnx`; Labels: `public/models/how2sign-labels.txt`.
 
 ### Notes
+- Manifest filters out entries whose JSON directories are missing to avoid empty samples.
 - Extraction is OpenPose JSON → normalized coords; if NPZ files already exist the extractor skips them.
 - Contrastive runs on CPU by default for stability on Apple Silicon; pass `CONTRASTIVE_EXTRA_ARGS="--allow-gpu"` (not currently wired) or reduce epochs with `small` target for smoke tests.
 - The classifier head reuses the trained encoder; fine-tune by adding `--unfreeze-base` to `CLASSIFIER_EXTRA_ARGS`.

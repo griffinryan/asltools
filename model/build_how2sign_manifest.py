@@ -15,6 +15,7 @@ def parse_args() -> argparse.Namespace:
   ap = argparse.ArgumentParser()
   ap.add_argument("--raw-root", type=Path, default=Path("data/raw/how2sign"), help="Raw How2Sign root")
   ap.add_argument("--use-original-fallback", action="store_true", help="Fallback to *-original.csv if missing rows")
+  ap.add_argument("--require-json", action="store_true", default=True, help="Filter out entries with missing json dirs")
   return ap.parse_args()
 
 
@@ -35,7 +36,7 @@ def find_fallback(path: Path) -> Path:
   return alt
 
 
-def build_manifest(raw_root: Path, use_fallback: bool) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
+def build_manifest(raw_root: Path, use_fallback: bool, require_json: bool) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
   rows: List[Dict[str, str]] = []
   for split in ("train", "validation", "test"):
     path = raw_root / f"{split}.csv"
@@ -46,6 +47,8 @@ def build_manifest(raw_root: Path, use_fallback: bool) -> Tuple[List[Dict[str, s
 
   labels: List[Dict[str, str]] = []
   label_json: List[Dict[str, str]] = []
+  kept = 0
+  missing = 0
   for idx, row in enumerate(rows):
     sentence_name = row.get("SENTENCE_NAME") or row.get("sentence_name") or ""
     sentence_id = row.get("SENTENCE_ID") or row.get("sentence_id") or ""
@@ -57,6 +60,12 @@ def build_manifest(raw_root: Path, use_fallback: bool) -> Tuple[List[Dict[str, s
     source = row.get("_source", "realigned")
 
     filename = sentence_name if sentence_name.endswith(".mp4") else f"{sentence_name}.mp4"
+    if require_json:
+      json_dir = raw_root / split / "json" / sentence_name
+      if not json_dir.exists():
+        missing += 1
+        continue
+
     labels.append(
         {
             "filename": filename,
@@ -80,6 +89,9 @@ def build_manifest(raw_root: Path, use_fallback: bool) -> Tuple[List[Dict[str, s
             "source": source,
         }
     )
+    kept += 1
+  if missing:
+    print(f"[warn] filtered out {missing} entries with missing json dirs; kept {kept}")
   return labels, label_json
 
 
@@ -100,7 +112,7 @@ def write_outputs(labels: List[Dict[str, str]], label_json: List[Dict[str, str]]
 
 def main() -> int:
   args = parse_args()
-  labels, label_json = build_manifest(args.raw_root, args.use_original_fallback)
+  labels, label_json = build_manifest(args.raw_root, args.use_original_fallback, args.require_json)
   if not labels:
     raise SystemExit("No rows found; check raw CSVs.")
   write_outputs(labels, label_json, args.raw_root)
