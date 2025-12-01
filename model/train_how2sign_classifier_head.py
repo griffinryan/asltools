@@ -43,6 +43,8 @@ def parse_args() -> argparse.Namespace:
   ap.add_argument("--max-len", type=int, default=48, help="Max frames after padding/truncation (must match extraction cap)")
   ap.add_argument("--freeze-base", action="store_true", default=True, help="Freeze encoder weights while training head")
   ap.add_argument("--unfreeze-base", action="store_true", help="Override to fine-tune encoder")
+  ap.add_argument("--max-train", type=int, default=0, help="Optional cap on training samples (0 = all)")
+  ap.add_argument("--max-val", type=int, default=0, help="Optional cap on validation samples (0 = all)")
   return ap.parse_args()
 
 
@@ -108,6 +110,13 @@ def train_classifier() -> int:
 
   train_feats, train_labels = load_split(args.data_root / args.train_split, args.max_len)
   val_feats, val_labels = load_split(args.data_root / args.val_split, args.max_len)
+
+  if args.max_train > 0:
+    train_feats = train_feats[: args.max_train]
+    train_labels = train_labels[: args.max_train]
+  if args.max_val > 0:
+    val_feats = val_feats[: args.max_val]
+    val_labels = val_labels[: args.max_val]
 
   print(
       f"Loaded train {train_feats.shape[0]} samples, val {val_feats.shape[0]} samples; "
