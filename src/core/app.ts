@@ -9,6 +9,8 @@ import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
 
+const MODEL_URL = '/models/how2sign.onnx';
+const LABELS_URL = '/models/how2sign-labels.txt';
 const DEFAULT_LABELS = ['HELLO', 'FRIEND', 'THANK-YOU', 'WHAT', 'PLEASE', 'YES', 'NO'];
 
 export class App {
@@ -24,6 +26,7 @@ export class App {
   private rag: RagHelper | null = null;
   private ragContext: { title: string; body: string } | null = null;
   private lastGlossId: string | null = null;
+  private labels: string[] = DEFAULT_LABELS;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -55,6 +58,7 @@ export class App {
     this.phraseBuilder = new PhraseBuilder();
     this.phraseUI = new PhraseUI();
     this.rag = new RagHelper();
+    this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
 
     await this.tracker.initialize();
@@ -77,8 +81,8 @@ export class App {
       config: {
         maxHz: 18,
         minConfidence: 0.45,
-        modelUrl: '/models/asl-student.onnx',
-        labels: DEFAULT_LABELS
+        modelUrl: MODEL_URL,
+        labels: this.labels
       }
     });
     this.running = true;
@@ -158,9 +162,25 @@ export class App {
       config: {
         maxHz: 18,
         minConfidence: 0.45,
-        modelUrl: '/models/asl-student.onnx',
-        labels: DEFAULT_LABELS
+        modelUrl: MODEL_URL,
+        labels: this.labels
       }
     });
+  }
+
+  private async loadLabels(): Promise<string[]> {
+    try {
+      const res = await fetch(LABELS_URL);
+      if (!res.ok) throw new Error(`Failed to load labels: ${res.status}`);
+      const text = await res.text();
+      const lines = text
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      return lines.length ? lines : DEFAULT_LABELS;
+    } catch (err) {
+      console.warn('Falling back to default labels', err);
+      return DEFAULT_LABELS;
+    }
   }
 }

@@ -43,13 +43,14 @@ const MIN_FRAMES = 5;
 const FEATURE_DIM = MAX_LANDMARKS * 3;
 
 const DEFAULT_LABELS = ['HELLO', 'FRIEND', 'THANK-YOU', 'WHAT', 'PLEASE', 'YES', 'NO'];
+const DEFAULT_MODEL_URL = '/models/how2sign.onnx';
 
 const state: RuntimeState = {
   buffers: null,
   config: {
     maxHz: 15,
     minConfidence: 0.35,
-    modelUrl: '/models/asl-student.onnx'
+    modelUrl: DEFAULT_MODEL_URL
   },
   timer: null,
   busy: false,

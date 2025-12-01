@@ -5,3 +5,6 @@ yarn.lock
 dist/
 data/
 artifacts/
+model/.venv/
+model/artifacts/
+public/models/
