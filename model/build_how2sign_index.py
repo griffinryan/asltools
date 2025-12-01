@@ -21,6 +21,9 @@ def parse_args() -> argparse.Namespace:
   ap.add_argument("--labels-json", type=Path, default=Path("data/raw/how2sign/labels.json"), help="Optional label metadata")
   ap.add_argument("--encoder-path", type=Path, required=True, help="Trained encoder Keras model (from train_how2sign.py)")
   ap.add_argument("--out-dir", type=Path, default=Path("public/models/how2sign_index"), help="Output directory for index files")
+  ap.add_argument("--max-len", type=int, default=48, help="Pad/truncate sequences to this length (match training)")
+  ap.add_argument("--batch-size", type=int, default=256, help="Batch size for encoder inference")
+  ap.add_argument("--verbose", action="store_true", help="Enable verbose TensorFlow predict logging")
   return ap.parse_args()
 
 
@@ -47,14 +50,18 @@ def load_labels(labels_csv: Path, labels_json: Path) -> Tuple[Dict[str, int], Di
   return id_by_filename, meta_by_id
 
 
-def load_npz_feats(npz_path: Path) -> Tuple[np.ndarray, int]:
+def load_npz_feats(npz_path: Path, max_len: int) -> Tuple[np.ndarray, int]:
   data = np.load(npz_path, allow_pickle=True)
   label_id = int(data.get("label", -1))
   coords: np.ndarray = data["coords"]
   deltas: np.ndarray = data["deltas"]
   feat = np.concatenate([coords, deltas], axis=2)
   flat = feat.reshape(feat.shape[0], -1)
-  return flat, label_id
+  length = min(flat.shape[0], max_len)
+  padded = np.zeros((max_len, flat.shape[1]), dtype=np.float32)
+  if length > 0:
+    padded[:length] = flat[:length]
+  return padded, label_id
 
 
 def main() -> int:
@@ -65,7 +72,7 @@ def main() -> int:
   encoder = tf.keras.models.load_model(args.encoder_path)
 
   split_list = [s.strip() for s in args.splits.split(",") if s.strip()]
-  embeddings: List[np.ndarray] = []
+  features: List[np.ndarray] = []
   label_ids: List[int] = []
   meta: List[Dict[str, str]] = []
 
@@ -75,17 +82,14 @@ def main() -> int:
     if not npz_files:
       print(f"[warn] no NPZ files under {split_dir}")
       continue
-    for npz_path in npz_files:
-      feats, label_id = load_npz_feats(npz_path)
+    for idx, npz_path in enumerate(npz_files):
+      feats, label_id = load_npz_feats(npz_path, args.max_len)
       fname = npz_path.name.replace(".npz", ".mp4")
       if label_id < 0:
         label_id = id_by_filename.get(fname, -1)
       if label_id < 0:
         continue
-      # pad to at least 1 frame if needed
-      inp = feats[None, ...].astype(np.float32)
-      emb = encoder.predict(inp, verbose=0)[0]
-      embeddings.append(emb.astype(np.float32))
+      features.append(feats.astype(np.float32))
       label_ids.append(label_id)
       meta.append(
           {
@@ -95,11 +99,15 @@ def main() -> int:
               "transcript": meta_by_id.get(label_id, {}).get("transcript", ""),
           }
       )
+      if (idx + 1) % 500 == 0:
+        print(f"[{split}] prepared {idx + 1}/{len(npz_files)} samples")
 
-  if not embeddings:
+  if not features:
     raise SystemExit("No embeddings generated; check inputs.")
 
-  emb_arr = np.stack(embeddings, axis=0)
+  feat_arr = np.stack(features, axis=0)
+  ds = tf.data.Dataset.from_tensor_slices(feat_arr).batch(args.batch_size).prefetch(tf.data.AUTOTUNE)
+  emb_arr = encoder.predict(ds, verbose=1 if args.verbose else 0)
   labels_arr = np.array(label_ids, dtype=np.int32)
   np.save(args.out_dir / "embeddings.npy", emb_arr)
   np.save(args.out_dir / "label_ids.npy", labels_arr)
