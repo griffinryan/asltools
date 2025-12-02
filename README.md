@@ -1,6 +1,6 @@
 # ASL Tools (next-gen)
 
-High-performance, WebGL2-first ASL perception stack inspired by the previous `janietools` prototype. The goal is a clean, measurable pipeline that pairs MediaPipe’s latest tasks with our own PhraseBuilder logic for reliable ASL phrase detection at 60 FPS.
+High-performance, WebGL2-first ASL perception stack inspired by the previous `janietools` prototype. The goal is a clean, measurable pipeline that pairs MediaPipe’s latest tasks with our own PhraseBuilder logic for reliable ASL phrase detection at 60 FPS. Foundational model for true visual recognition.
 
 ## What we are building
 - Ultra-smooth holistic tracking (hands, face, pose) with MediaPipe Tasks and our own WebGL2 renderer.
@@ -22,3 +22,23 @@ High-performance, WebGL2-first ASL perception stack inspired by the previous `ja
 
 ## Status
 Scaffolding is in place with UI shell, tracker/renderer stubs, and HUD wiring. No MediaPipe or inference code has been ported yet—follow `docs/ROADMAP.md` for the phased plan.
+
+## Training a How2Sign model (contrastive + logits)
+
+We keep the full training/export pipeline under `model/`. On Apple Silicon:
+
+```bash
+# create venv
+uv venv .venv && source .venv/bin/activate
+uv pip install -r model/requirements.txt
+
+# end-to-end: manifest -> extract -> train -> export encoder + logits -> index
+make -C model all
+```
+
+Key outputs (written to `public/models/` for the webapp):
+- `how2sign.onnx` + `how2sign-labels.txt`: classifier logits for gloss IDs (webapp worker expects this).
+- `how2sign-encoder.onnx`: contrastive encoder for embeddings.
+- `how2sign_index/{embeddings.npy,label_ids.npy,meta.json}`: retrieval index for RAG/SignX.
+
+Artifacts stay under `model/artifacts/how2sign_contrastive/` for reuse. See `model/README.md` for details and a `small` target to sanity check with fewer samples/epochs.

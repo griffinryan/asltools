@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "gloss": "HELLO",
+      "english": ["hello", "hi"],
+      "notes": "Flat hand taps from forehead outward; neutral expression.",
+      "examples": ["HELLO HOW-YOU", "HELLO NICE MEET-YOU"],
+      "category": "greeting",
+      "handedness": "either"
+    },
+    {
+      "gloss": "FRIEND",
+      "english": ["friend"],
+      "notes": "Hooked index fingers tap each other twice.",
+      "examples": ["MY FRIEND VISIT", "FRIEND SUPPORT ME"],
+      "category": "noun",
+      "handedness": "both"
+    },
+    {
+      "gloss": "THANK-YOU",
+      "english": ["thank you", "thanks"],
+      "notes": "Flat hand from chin outward, small smile.",
+      "examples": ["THANK-YOU HELP", "THANK-YOU SUPPORT"],
+      "category": "core",
+      "handedness": "either"
+    },
+    {
+      "gloss": "WHAT",
+      "english": ["what"],
+      "notes": "Palms up, slight shake; brows down for WH-question.",
+      "examples": ["YOU NAME WHAT", "HAPPEN WHAT"],
+      "category": "question",
+      "handedness": "either"
+    },
+    {
+      "gloss": "PLEASE",
+      "english": ["please"],
+      "notes": "Flat hand circles on chest; polite facial expression.",
+      "examples": ["PLEASE HELP ME", "PLEASE AGAIN"],
+      "category": "core",
+      "handedness": "either"
+    },
+    {
+      "gloss": "YES",
+      "english": ["yes", "affirmative"],
+      "notes": "S-fist nodding motion; head nod matches sign.",
+      "examples": ["YES I UNDERSTAND", "YES WANT GO"],
+      "category": "core",
+      "handedness": "either"
+    },
+    {
+      "gloss": "NO",
+      "english": ["no", "negative"],
+      "notes": "Index/middle finger tap thumb; headshake matches sign.",
+      "examples": ["NO THANK-YOU", "NO CANNOT"],
+      "category": "core",
+      "handedness": "either"
+    }
+  ]
+}
