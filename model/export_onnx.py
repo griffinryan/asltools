@@ -38,8 +38,11 @@ def load_labels(labels_json: Path) -> List[str]:
 def main() -> int:
   args = parse_args()
   model = tf.keras.models.load_model(args.keras_path)
-  model.outputs[0].set_shape([None, model.outputs[0].shape[-1]])
-  spec = (tf.TensorSpec(model.inputs[0].shape, model.inputs[0].dtype, name="input"),)
+  spec = (
+      tf.TensorSpec(
+          shape=model.inputs[0].shape, dtype=model.inputs[0].dtype, name=model.inputs[0].name.split(":")[0]
+      ),
+  )
   model_proto, _ = tf2onnx.convert.from_keras(model, input_signature=spec, opset=15, output_path=None)
   args.out_onnx.parent.mkdir(parents=True, exist_ok=True)
   with open(args.out_onnx, "wb") as f:
