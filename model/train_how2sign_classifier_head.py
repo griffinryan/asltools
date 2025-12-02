@@ -63,31 +63,16 @@ def load_labels(labels_json: Path) -> Dict[int, str]:
   return lookup
 
 
-def load_split(split_dir: Path, max_len: int) -> Tuple[np.ndarray, np.ndarray]:
-  npz_files = list(split_dir.glob("*.npz"))
-  if not npz_files:
-    raise RuntimeError(f"No NPZ files found under {split_dir}")
-  sequences: List[np.ndarray] = []
-  labels: List[int] = []
+def list_split(split_dir: Path) -> List[Tuple[Path, int]]:
+  npz_files = sorted(split_dir.glob("*.npz"))
+  entries: List[Tuple[Path, int]] = []
   for npz_path in npz_files:
     data = np.load(npz_path, allow_pickle=True)
-    label_id = int(data.get("label", -1))
-    if label_id < 0:
+    lid = int(data.get("label", -1))
+    if lid < 0:
       continue
-    coords: np.ndarray = data["coords"]
-    deltas: np.ndarray = data["deltas"]
-    feat = np.concatenate([coords, deltas], axis=2)  # [T, J, 6]
-    flat = feat.reshape(feat.shape[0], -1)
-    length = min(flat.shape[0], max_len)
-    padded = np.zeros((max_len, flat.shape[1]), dtype=np.float32)
-    if length > 0:
-      padded[:length] = flat[:length]
-    sequences.append(padded)
-    labels.append(label_id)
-  if not sequences:
-    raise RuntimeError(f"No labeled sequences found under {split_dir}")
-  feats = np.stack(sequences, axis=0)
-  return feats, np.array(labels, dtype=np.int32)
+    entries.append((npz_path, lid))
+  return entries
 
 
 def build_classifier(base: keras.Model, num_labels: int, freeze_base: bool) -> keras.Model:
@@ -108,19 +93,55 @@ def train_classifier() -> int:
   if num_labels == 0:
     raise RuntimeError(f"No labels found in {args.labels_json}")
 
-  train_feats, train_labels = load_split(args.data_root / args.train_split, args.max_len)
-  val_feats, val_labels = load_split(args.data_root / args.val_split, args.max_len)
+  train_entries = list_split(args.data_root / args.train_split)
+  val_entries = list_split(args.data_root / args.val_split)
 
   if args.max_train > 0:
-    train_feats = train_feats[: args.max_train]
-    train_labels = train_labels[: args.max_train]
+    train_entries = train_entries[: args.max_train]
   if args.max_val > 0:
-    val_feats = val_feats[: args.max_val]
-    val_labels = val_labels[: args.max_val]
+    val_entries = val_entries[: args.max_val]
+
+  if not train_entries or not val_entries:
+    raise RuntimeError("No NPZ files found for training/validation.")
+
+  peek = np.load(train_entries[0][0], allow_pickle=True)
+  feat_dim = np.concatenate([peek["coords"], peek["deltas"]], axis=2).reshape(peek["coords"].shape[0], -1).shape[1]
+
+  def load_npz_tf(path: tf.Tensor) -> tf.Tensor:
+    def _py(path_tensor: tf.Tensor) -> np.ndarray:
+      path_str = (
+          path_tensor.decode() if isinstance(path_tensor, (bytes, bytearray)) else path_tensor.numpy().decode("utf-8")
+      )
+      data = np.load(path_str, allow_pickle=True)
+      coords: np.ndarray = data["coords"]
+      deltas: np.ndarray = data["deltas"]
+      feat = np.concatenate([coords, deltas], axis=2)
+      flat = feat.reshape(feat.shape[0], -1)
+      length = min(flat.shape[0], args.max_len)
+      padded = np.zeros((args.max_len, feat_dim), dtype=np.float32)
+      if length > 0:
+        padded[:length] = flat[:length]
+      return padded
+
+    feat = tf.py_function(_py, [path], tf.float32)
+    feat.set_shape([args.max_len, feat_dim])
+    return feat
+
+  def make_ds(entries: List[Tuple[Path, int]]) -> tf.data.Dataset:
+    paths = [str(p) for p, _ in entries]
+    labels = [lid for _, lid in entries]
+    ds = tf.data.Dataset.from_tensor_slices((paths, labels))
+    ds = ds.shuffle(len(paths))
+    ds = ds.map(lambda p, l: (load_npz_tf(p), l), num_parallel_calls=tf.data.AUTOTUNE)
+    ds = ds.batch(args.batch_size).prefetch(tf.data.AUTOTUNE)
+    return ds
+
+  train_ds = make_ds(train_entries)
+  val_ds = make_ds(val_entries)
 
   print(
-      f"Loaded train {train_feats.shape[0]} samples, val {val_feats.shape[0]} samples; "
-      f"feat_dim={train_feats.shape[2]}, max_len={args.max_len}, labels={num_labels}"
+      f"Loaded train {len(train_entries)} samples, val {len(val_entries)} samples; "
+      f"feat_dim={feat_dim}, max_len={args.max_len}, labels={num_labels}"
   )
 
   base_encoder = keras.models.load_model(args.encoder_path)
@@ -133,12 +154,9 @@ def train_classifier() -> int:
   )
 
   history = classifier.fit(
-      train_feats,
-      train_labels,
-      validation_data=(val_feats, val_labels),
+      train_ds,
+      validation_data=val_ds,
       epochs=args.epochs,
-      batch_size=args.batch_size,
-      shuffle=True,
   )
   print("Training complete. Final val_acc:", history.history.get("val_acc", [None])[-1])
 
