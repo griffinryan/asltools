@@ -1,0 +1,6 @@
+tensorflow-macos; platform_system == "Darwin"
+tensorflow-metal; platform_system == "Darwin"
+tensorflow-cpu; platform_system != "Darwin"
+tf2onnx
+numpy
+tabulate

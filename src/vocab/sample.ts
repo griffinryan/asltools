@@ -30,8 +30,9 @@ export const samplePhrases: PhraseDefinition[] = [
     title: 'Greeting phrase',
     components: [
       { gloss: 'HELLO', holdMs: 300, handConfidence: 0.7 },
-      { gloss: 'WHAT', holdMs: 300, maxGapMs: 500 }
+      { gloss: 'WHAT', holdMs: 300 }
     ],
-    allowCoarticulation: true
+    allowCoarticulation: true,
+    maxGapMs: 500
   }
 ];

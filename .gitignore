@@ -2,3 +2,9 @@ AGENTS.md
 node_modules/
 yarn.lock
 .DS_Store
+dist/
+data/
+artifacts/
+model/.venv/
+model/artifacts/
+public/models/
