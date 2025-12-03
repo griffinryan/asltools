@@ -3,6 +3,7 @@ import {
   FilesetResolver,
   HandLandmarker,
   PoseLandmarker,
+  type Category,
   type FaceLandmarkerResult,
   type HandLandmarkerResult,
   type Landmark,
@@ -10,7 +11,16 @@ import {
   type PoseLandmarkerResult
 } from '@mediapipe/tasks-vision';
 import { LandmarkBuffer, MAX_LANDMARKS } from './landmarks';
-import { Tracker, TrackerBuffers, TrackerMetrics, TrackerOptions, TrackerState } from './tracker';
+import {
+  type AffectState,
+  type PresenceSnapshot,
+  Tracker,
+  TrackerBuffers,
+  TrackerMetrics,
+  TrackerOptions,
+  TrackerState
+} from './tracker';
+import { AffectTracker } from './affect';
 
 interface TasksTrackerConfig extends TrackerOptions {
   maxFPS?: number;
@@ -59,6 +69,11 @@ export class TasksTracker implements Tracker {
   private readonly buffer = new LandmarkBuffer(true);
   private readonly modelPaths: ModelAssetPaths;
   private readonly wasmPath: string;
+  private readonly affect = new AffectTracker();
+  private lastPresenceUpdate = 0;
+  private handsPresent = false;
+  private facePresent = false;
+  private posePresent = false;
 
   constructor(options: TasksTrackerConfig) {
     this.video = options.video;
@@ -152,7 +167,7 @@ export class TasksTracker implements Tracker {
         delegate: 'GPU'
       },
       runningMode: 'VIDEO',
-      outputFaceBlendshapes: false,
+      outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: false
     });
   }
@@ -185,6 +200,7 @@ export class TasksTracker implements Tracker {
       const face = this.faceLandmarker.detectForVideo(this.video, now);
 
       this.buffer.writeFrame(now, mapResultsToPayload(pose, hands, face));
+      this.updatePresence(now, pose, hands, face);
       this.updateMetrics(now);
     } catch (err) {
       console.error('Failed to run tasks', err);
@@ -209,9 +225,48 @@ export class TasksTracker implements Tracker {
     this.metrics.landmarks = counts[0] + counts[1] + counts[2] + counts[3];
   }
 
+  private updatePresence(
+    timestamp: number,
+    pose: PoseLandmarkerResult | undefined,
+    hands: HandLandmarkerResult | undefined,
+    face: FaceLandmarkerResult | undefined
+  ): void {
+    const counts = this.buffer.buffers.counts;
+    this.posePresent = (pose?.landmarks?.[0]?.length ?? 0) > 0 || counts[0] > 0;
+    this.handsPresent = (counts[1] > 0 && counts[2] > 0) || (hands?.landmarks?.length ?? 0) > 0;
+    this.facePresent = (face?.faceLandmarks?.[0]?.length ?? 0) > 0 || counts[3] > 0;
+    this.lastPresenceUpdate = timestamp;
+
+    const blend = face?.faceBlendshapes?.[0] as Category[] | undefined;
+    if (blend && blend.length) {
+      this.affect.update(blend, timestamp);
+    }
+  }
+
   private setState(next: TrackerState): void {
     this.state = next;
     this.onStateChange?.(next);
+  }
+
+  getPresence(): PresenceSnapshot {
+    return {
+      handsPresent: this.handsPresent,
+      facePresent: this.facePresent,
+      posePresent: this.posePresent,
+      counts: this.buffer.buffers.counts,
+      lastUpdated: this.lastPresenceUpdate
+    };
+  }
+
+  getAffect(): AffectState | null {
+    const snap = this.affect.getSnapshot();
+    if (!snap) return null;
+    return {
+      bucket: snap.bucket,
+      confidence: snap.confidence,
+      updatedAt: snap.updatedAt,
+      features: snap.features
+    };
   }
 }
 

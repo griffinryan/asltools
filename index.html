@@ -208,11 +208,49 @@
       .status[data-state="idle"] { color: #8aa0b7; }
       .status[data-state="holding"] { color: #ffd447; }
       .status[data-state="complete"] { color: #6fffc1; }
+      .status[data-state="finalized"] { color: #6fffc1; }
+      .status[data-state="muted"] { color: #f16a6a; }
       .components {
         display: flex;
         flex-wrap: wrap;
         gap: 6px;
         margin-top: 8px;
+      }
+      .recognition-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      #streamPanel, #builderPanel {
+        border: 1px solid rgba(255,255,255,0.06);
+        border-radius: 10px;
+        padding: 12px;
+        background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
+      }
+      #builderPanel header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 8px;
+      }
+      .finalized {
+        padding: 8px;
+        border-radius: 8px;
+        background: rgba(111, 255, 193, 0.08);
+        border: 1px solid rgba(111, 255, 193, 0.4);
+        margin-bottom: 10px;
+      }
+      .rationale {
+        font-size: 11px;
+        color: #9ab;
+        margin-top: 6px;
+      }
+      .affect {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        font-size: 12px;
+        margin-bottom: 6px;
       }
     </style>
   </head>
@@ -245,14 +283,30 @@
           <span id="recognizerLatency" class="badge">– ms</span>
         </div>
         <div style="margin-bottom: 10px; font-size: 12px; opacity: 0.8;">
-          Streaming gloss + phrase matches with RAG context (stubbed model output).
+          Streaming gloss + phrase matches with guardrails, affect, and hand-drop finalization.
         </div>
-        <div style="font-weight: 600; margin: 10px 0 6px 0;">Top glosses</div>
-        <div id="glossList"></div>
-        <div style="font-weight: 600; margin: 14px 0 6px 0;">Phrases</div>
-        <div id="phraseList"></div>
-        <div style="font-weight: 600; margin: 14px 0 6px 0;">Context</div>
-        <div id="ragContext">Awaiting detection…</div>
+        <div class="recognition-grid">
+          <div id="streamPanel">
+            <div style="font-weight: 600; margin: 6px 0 6px 0;">Gloss stream</div>
+            <div id="glossList"></div>
+            <div style="font-weight: 600; margin: 14px 0 6px 0;">Context</div>
+            <div id="ragContext">Awaiting detection…</div>
+          </div>
+          <div id="builderPanel">
+            <header>
+              <div style="font-weight: 600;">Phrase Builder</div>
+              <div id="handPresence" class="badge">Hands: unknown</div>
+            </header>
+            <div class="affect">
+              <span class="badge" id="affectBadge">Affect: neutral</span>
+              <span id="guardrailBadge" class="badge">Guardrail: clear</span>
+            </div>
+            <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
+            <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>
+            <div id="phraseList"></div>
+            <div id="guardrailLog" class="rationale"></div>
+          </div>
+        </div>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

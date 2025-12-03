@@ -120,6 +120,11 @@ export class App {
     }
 
     if (this.phraseBuilder && this.phraseUI) {
+      const presence = this.tracker.getPresence();
+      this.phraseBuilder.updateContext(timestamp, {
+        handsPresent: presence.handsPresent,
+        affect: this.tracker.getAffect()
+      });
       const snapshot = this.phraseBuilder.snapshot(timestamp);
       this.maybeUpdateContext(snapshot);
       this.phraseUI.render(snapshot, this.lastLatencyMs ?? undefined, this.ragContext ?? undefined);

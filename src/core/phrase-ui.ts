@@ -1,4 +1,4 @@
-import type { PhraseSnapshot } from './phrase-builder';
+import type { PhraseSnapshot, PhraseState } from './phrase-builder';
 
 function clamp(v: number, min = 0, max = 1) {
   return Math.min(max, Math.max(min, v));
@@ -9,17 +9,30 @@ export class PhraseUI {
   private phraseList: HTMLElement | null;
   private latencyEl: HTMLElement | null;
   private contextEl: HTMLElement | null;
+  private affectEl: HTMLElement | null;
+  private handEl: HTMLElement | null;
+  private guardrailBadge: HTMLElement | null;
+  private guardrailLog: HTMLElement | null;
+  private finalizedEl: HTMLElement | null;
 
   constructor() {
     this.glossList = document.getElementById('glossList');
     this.phraseList = document.getElementById('phraseList');
     this.latencyEl = document.getElementById('recognizerLatency');
     this.contextEl = document.getElementById('ragContext');
+    this.affectEl = document.getElementById('affectBadge');
+    this.handEl = document.getElementById('handPresence');
+    this.guardrailBadge = document.getElementById('guardrailBadge');
+    this.guardrailLog = document.getElementById('guardrailLog');
+    this.finalizedEl = document.getElementById('finalizedPhrase');
   }
 
   render(snapshot: PhraseSnapshot, latencyMs?: number, context?: { title: string; body: string }) {
     this.renderTopGlosses(snapshot);
     this.renderPhrases(snapshot);
+    this.renderAffect(snapshot);
+    this.renderFinalized(snapshot);
+    this.renderGuardrail(snapshot);
     if (this.latencyEl && typeof latencyMs === 'number') {
       this.latencyEl.textContent = `${latencyMs.toFixed(1)} ms`;
     }
@@ -113,14 +126,63 @@ export class PhraseUI {
     });
   }
 
-  private labelForState(state: string, confidence: number): string {
+  private labelForState(state: PhraseState, confidence: number): string {
     switch (state) {
       case 'holding':
         return `Holding (${Math.round(confidence * 100)}%)`;
       case 'complete':
         return `Detected (${Math.round(confidence * 100)}%)`;
+      case 'finalized':
+        return `Finalized (${Math.round(confidence * 100)}%)`;
+      case 'muted':
+        return 'Guardrail mute';
       default:
         return 'Idle';
     }
+  }
+
+  private renderAffect(snapshot: PhraseSnapshot): void {
+    if (this.affectEl) {
+      const affect = snapshot.affect;
+      if (!affect) {
+        this.affectEl.textContent = 'Affect: n/a';
+      } else {
+        this.affectEl.textContent = `Affect: ${affect.bucket} (${Math.round(
+          affect.confidence * 100
+        )}%)`;
+      }
+    }
+    if (this.handEl) {
+      const present = snapshot.handPresence.present;
+      this.handEl.textContent = present ? 'Hands: present' : 'Hands: absent';
+    }
+  }
+
+  private renderGuardrail(snapshot: PhraseSnapshot): void {
+    if (this.guardrailBadge) {
+      this.guardrailBadge.textContent = snapshot.guardrail.muted
+        ? 'Guardrail: muted'
+        : 'Guardrail: clear';
+    }
+    if (this.guardrailLog) {
+      if (!snapshot.guardrail.reasons.length) {
+        this.guardrailLog.textContent = '';
+      } else {
+        this.guardrailLog.textContent = snapshot.guardrail.reasons.join(' • ');
+      }
+    }
+  }
+
+  private renderFinalized(snapshot: PhraseSnapshot): void {
+    if (!this.finalizedEl) return;
+    const fin = snapshot.finalized;
+    if (!fin) {
+      this.finalizedEl.style.display = 'none';
+      return;
+    }
+    this.finalizedEl.style.display = 'block';
+    this.finalizedEl.innerHTML = `<div style="font-weight:700;">${fin.title}</div><div style="font-size:12px; opacity:0.8;">${Math.round(
+      fin.confidence * 100
+    )}% • finalized on hand drop</div>`;
   }
 }
