@@ -252,6 +252,15 @@
         font-size: 12px;
         margin-bottom: 6px;
       }
+      #transcriptPreview {
+        padding: 8px 10px;
+        border: 1px solid rgba(255,255,255,0.06);
+        border-radius: 8px;
+        background: rgba(255,255,255,0.02);
+        min-height: 38px;
+        font-size: 12px;
+        opacity: 0.9;
+      }
     </style>
   </head>
   <body>
@@ -297,9 +306,17 @@
               <div style="font-weight: 600;">Phrase Builder</div>
               <div id="handPresence" class="badge">Hands: unknown</div>
             </header>
+            <div style="display:flex; gap:8px; flex-wrap: wrap; margin-bottom: 6px;">
+              <span id="modeBadge" class="badge">Mode: asl+audio</span>
+              <span id="micBadge" class="badge">Mic: off</span>
+            </div>
             <div class="affect">
               <span class="badge" id="affectBadge">Affect: neutral</span>
               <span id="guardrailBadge" class="badge">Guardrail: clear</span>
+            </div>
+            <div style="margin-bottom:8px;">
+              <div style="font-weight:600; margin-bottom:4px;">Transcript</div>
+              <div id="transcriptPreview">No transcript yet.</div>
             </div>
             <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
             <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>

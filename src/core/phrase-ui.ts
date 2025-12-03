@@ -4,6 +4,12 @@ function clamp(v: number, min = 0, max = 1) {
   return Math.min(max, Math.max(min, v));
 }
 
+export interface UIExtras {
+  transcript?: { text: string; isFinal: boolean; confidence: number } | null;
+  micStatus?: 'off' | 'listening' | 'unavailable' | 'error';
+  mode?: 'asl+audio' | 'audio-only';
+}
+
 export class PhraseUI {
   private glossList: HTMLElement | null;
   private phraseList: HTMLElement | null;
@@ -14,6 +20,9 @@ export class PhraseUI {
   private guardrailBadge: HTMLElement | null;
   private guardrailLog: HTMLElement | null;
   private finalizedEl: HTMLElement | null;
+  private micEl: HTMLElement | null;
+  private modeEl: HTMLElement | null;
+  private transcriptEl: HTMLElement | null;
 
   constructor() {
     this.glossList = document.getElementById('glossList');
@@ -25,14 +34,24 @@ export class PhraseUI {
     this.guardrailBadge = document.getElementById('guardrailBadge');
     this.guardrailLog = document.getElementById('guardrailLog');
     this.finalizedEl = document.getElementById('finalizedPhrase');
+    this.micEl = document.getElementById('micBadge');
+    this.modeEl = document.getElementById('modeBadge');
+    this.transcriptEl = document.getElementById('transcriptPreview');
   }
 
-  render(snapshot: PhraseSnapshot, latencyMs?: number, context?: { title: string; body: string }) {
+  render(
+    snapshot: PhraseSnapshot,
+    latencyMs?: number,
+    context?: { title: string; body: string },
+    extras?: UIExtras
+  ) {
     this.renderTopGlosses(snapshot);
     this.renderPhrases(snapshot);
     this.renderAffect(snapshot);
     this.renderFinalized(snapshot);
     this.renderGuardrail(snapshot);
+    this.renderMic(extras);
+    this.renderTranscript(extras);
     if (this.latencyEl && typeof latencyMs === 'number') {
       this.latencyEl.textContent = `${latencyMs.toFixed(1)} ms`;
     }
@@ -184,5 +203,25 @@ export class PhraseUI {
     this.finalizedEl.innerHTML = `<div style="font-weight:700;">${fin.title}</div><div style="font-size:12px; opacity:0.8;">${Math.round(
       fin.confidence * 100
     )}% • finalized on hand drop</div>`;
+  }
+
+  private renderMic(extras?: UIExtras): void {
+    if (!this.micEl || !this.modeEl) return;
+    const mic = extras?.micStatus ?? 'unavailable';
+    const mode = extras?.mode ?? 'asl+audio';
+    this.micEl.textContent = `Mic: ${mic}`;
+    this.modeEl.textContent = `Mode: ${mode}`;
+  }
+
+  private renderTranscript(extras?: UIExtras): void {
+    if (!this.transcriptEl) return;
+    const t = extras?.transcript;
+    if (!t || !t.text) {
+      this.transcriptEl.textContent = 'No transcript yet.';
+      return;
+    }
+    this.transcriptEl.textContent = `${t.text} (${Math.round((t.confidence ?? 0.5) * 100)}%)${
+      t.isFinal ? ' ✔' : ' …'
+    }`;
   }
 }

@@ -8,6 +8,7 @@ import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
+import { SpeechCapture, type TranscriptUpdate } from './speech';
 
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
@@ -27,6 +28,9 @@ export class App {
   private ragContext: { title: string; body: string } | null = null;
   private lastGlossId: string | null = null;
   private labels: string[] = DEFAULT_LABELS;
+  private speech: SpeechCapture | null = null;
+  private transcript: TranscriptUpdate | null = null;
+  private micStatus: 'off' | 'listening' | 'unavailable' | 'error' = 'unavailable';
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -60,6 +64,7 @@ export class App {
     this.rag = new RagHelper();
     this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
+    this.setupSpeech();
 
     await this.tracker.initialize();
     this.hud.setSharedArrayBufferStatus(
@@ -75,6 +80,7 @@ export class App {
     if (this.running) return;
 
     await this.tracker.start();
+    this.speech?.start();
     this.recognizer?.postMessage({
       type: 'init',
       buffers: this.tracker.getBuffers(),
@@ -95,6 +101,7 @@ export class App {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
+    this.speech?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
   }
@@ -123,11 +130,21 @@ export class App {
       const presence = this.tracker.getPresence();
       this.phraseBuilder.updateContext(timestamp, {
         handsPresent: presence.handsPresent,
-        affect: this.tracker.getAffect()
+        affect: this.tracker.getAffect(),
+        audioBias: this.buildAudioBias()
       });
       const snapshot = this.phraseBuilder.snapshot(timestamp);
       this.maybeUpdateContext(snapshot);
-      this.phraseUI.render(snapshot, this.lastLatencyMs ?? undefined, this.ragContext ?? undefined);
+      this.phraseUI.render(
+        snapshot,
+        this.lastLatencyMs ?? undefined,
+        this.ragContext ?? undefined,
+        {
+          transcript: this.transcript,
+          micStatus: this.micStatus,
+          mode: presence.handsPresent ? 'asl+audio' : 'audio-only'
+        }
+      );
     }
     this.rafId = requestAnimationFrame(this.frame);
   };
@@ -187,5 +204,30 @@ export class App {
       console.warn('Falling back to default labels', err);
       return DEFAULT_LABELS;
     }
+  }
+
+  private setupSpeech(): void {
+    this.speech = new SpeechCapture({
+      onStatus: (status) => {
+        this.micStatus = status;
+      },
+      onTranscript: (update) => {
+        this.transcript = update;
+      }
+    });
+  }
+
+  private buildAudioBias() {
+    if (!this.transcript || !this.transcript.text) return undefined;
+    const keywords = Array.from(
+      new Set(
+        this.transcript.text
+          .split(/\s+/)
+          .map((w) => w.replace(/[^a-zA-Z]/g, '').toUpperCase())
+          .filter((w) => w.length > 2)
+      )
+    ).slice(0, 8);
+    const confidence = Math.min(1, Math.max(0, this.transcript.confidence || 0.5));
+    return { keywords, confidence };
   }
 }
