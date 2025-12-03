@@ -1,27 +1,38 @@
 # ASL Tools (next-gen)
 
-High-performance, WebGL2-first ASL perception stack inspired by the previous `janietools` prototype. The goal is a clean, measurable pipeline that pairs MediaPipe’s latest tasks with our own PhraseBuilder logic for reliable ASL phrase detection at 60 FPS. Foundational model for true visual recognition.
+Guardrail-first ASL perception and expression stack. Built for WebGL2 and MediaPipe Tasks, paired with a PhraseBuilder that turns temporal cues into safe, confident phrases and an AvatarEngine that can animate the same model outputs via OpenPose.
 
 ## What we are building
-- Ultra-smooth holistic tracking (hands, face, pose) with MediaPipe Tasks and our own WebGL2 renderer.
-- Worker-driven inference and filtering (SharedArrayBuffer where available) to keep the main thread free for UI.
-- PhraseBuilder that fuses temporal handshapes, mouth/eyebrow cues, and body pose into confident ASL units.
-- Extensible vocabulary and dataset hooks (How2Sign, ASL Citizen, custom captures) with reproducible preprocessing.
-- Tasteful UI/UX: minimal chrome, clear state, and tooling to debug timing/latency.
+- High-fidelity holistic tracking (hands, face, pose) on GPU-backed MediaPipe Tasks with a lean WebGL2 renderer.
+- Guardrails + PhraseBuilder: temporal holds, multi-channel evidence (handshape, brow/mouth, torso), and hysteresis so phrasing stays confident and safe.
+- API/responder bridge: metatagged prompts (OpenAI-compatible) that use recognizer output + RAG context to return signed/voiced responses.
+- AvatarEngine: reuse PhraseBuilder output and retrieved responses to drive a 3D avatar; animate via OpenPose-style targets with dynamic timing.
+- Extensible vocabulary/data hooks (How2Sign, ASL Citizen, custom captures) with reproducible preprocessing.
+- Tasteful UI/UX and HUD: clear state, perf visibility, and future OAuth-gated sessions for deployability.
 
 ## Why this is different
-- Lessons from `janietools`: zero-copy shared buffers, Kalman smoothing, adaptive sampling, and GPU-friendly landmark packing will be reused without the legacy noise.
-- MediaPipe roadmap aware: modern Tasks (Hand/Pose/Face/Detector) with WebAssembly + WebGL backends, fallbacks for Holistic where it is still stronger.
-- Designed for future WebGPU/mesh shaders while shipping a performant WebGL2 baseline.
+- Guardrail-first pipeline: PhraseBuilder enforces temporal and modality agreement before anything leaves the box.
+- Same model, two paths: text/API response on one side, AvatarEngine animation on the other, both informed by the same recognizer window.
+- MediaPipe Tasks + GPU delegates by default; SharedArrayBuffer ring buffers keep tracking off the main thread.
+- Ready to evolve to WebGPU/mesh shaders without dropping the WebGL2 baseline.
+
+## Architecture snapshot
+- Entry: `index.html` mounts `src/main.ts`, which boots `src/core/app.ts`.
+- Tracking: `src/tracking/mediapipe-tasks-tracker.ts` writes to SharedArrayBuffer via `LandmarkBuffer`; `src/rendering/renderer.ts` + `src/rendering/hud.ts` visualize.
+- Recognition: `src/recognition/asl-recognizer.worker.ts` normalizes frames and runs ONNX (or synthetic) hypotheses; `src/core/phrase-builder.ts` fuses them; `src/recognition/rag.ts` adds lightweight glossary lookups.
+- UI shell: `src/core/phrase-ui.ts` presents PhraseBuilder state; `src/lib/coop-coep.ts` ensures COOP/COEP for SAB.
+- Vocabulary: schema in `src/vocab/schema.ts`, samples in `src/vocab/sample.ts`.
 
 ## Getting started
 - Dev server: `npm install` then `npm run dev` (Vite).
-- Entry points: `index.html` + `src/main.ts`.
 - Core scaffolding: `src/core/app.ts`, `src/tracking/mediapipe-tasks-tracker.ts`, `src/rendering/renderer.ts`, `src/rendering/hud.ts`.
-- Vocabulary schema: `src/vocab/schema.ts` with sample entries in `src/vocab/sample.ts`.
+- Models: served from `public/models/` (`how2sign.onnx` + labels). Set COOP/COEP headers for SAB.
 
 ## Status
-Scaffolding is in place with UI shell, tracker/renderer stubs, and HUD wiring. No MediaPipe or inference code has been ported yet—follow `docs/ROADMAP.md` for the phased plan.
+- Tracking + HUD + renderer wired; TasksTracker streams pose/hand/face landmarks into SAB.
+- Recognizer worker normalizes and infers (or synthesizes) gloss hypotheses; PhraseBuilder sketches temporal matching.
+- RAG helper stubs glossary lookup; UI shell shows phrase/confidence with perf metrics.
+- AvatarEngine and the metatagged API bridge are next—see `docs/ROADMAP.md`.
 
 ## Training a How2Sign model (contrastive + logits)
 
