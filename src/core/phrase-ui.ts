@@ -8,6 +8,13 @@ export interface UIExtras {
   transcript?: { text: string; isFinal: boolean; confidence: number } | null;
   micStatus?: 'off' | 'listening' | 'unavailable' | 'error';
   mode?: 'asl+audio' | 'audio-only';
+  motion?: {
+    headTiltDeg: number;
+    headTurnDeg: number;
+    torsoLeanDeg: number;
+    motionEnergy: number;
+    visibilityOk: boolean;
+  } | null;
 }
 
 export class PhraseUI {
@@ -23,6 +30,7 @@ export class PhraseUI {
   private micEl: HTMLElement | null;
   private modeEl: HTMLElement | null;
   private transcriptEl: HTMLElement | null;
+  private motionEl: HTMLElement | null;
 
   constructor() {
     this.glossList = document.getElementById('glossList');
@@ -37,6 +45,7 @@ export class PhraseUI {
     this.micEl = document.getElementById('micBadge');
     this.modeEl = document.getElementById('modeBadge');
     this.transcriptEl = document.getElementById('transcriptPreview');
+    this.motionEl = document.getElementById('motionPanel');
   }
 
   render(
@@ -52,6 +61,7 @@ export class PhraseUI {
     this.renderGuardrail(snapshot);
     this.renderMic(extras);
     this.renderTranscript(extras);
+    this.renderMotion(extras);
     if (this.latencyEl && typeof latencyMs === 'number') {
       this.latencyEl.textContent = `${latencyMs.toFixed(1)} ms`;
     }
@@ -223,5 +233,22 @@ export class PhraseUI {
     this.transcriptEl.textContent = `${t.text} (${Math.round((t.confidence ?? 0.5) * 100)}%)${
       t.isFinal ? ' ✔' : ' …'
     }`;
+  }
+
+  private renderMotion(extras?: UIExtras): void {
+    if (!this.motionEl) return;
+    const m = extras?.motion;
+    if (!m) {
+      this.motionEl.textContent = 'No pose data yet.';
+      return;
+    }
+    const vis = m.visibilityOk ? 'visible' : 'low-visibility';
+    this.motionEl.innerHTML = `
+      <div>Head turn: ${m.headTurnDeg.toFixed(1)}°</div>
+      <div>Head tilt: ${m.headTiltDeg.toFixed(1)}°</div>
+      <div>Torso lean: ${m.torsoLeanDeg.toFixed(1)}°</div>
+      <div>Motion energy: ${Math.round(m.motionEnergy * 100)}%</div>
+      <div>Visibility: ${vis}</div>
+    `;
   }
 }
