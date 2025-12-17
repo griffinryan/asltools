@@ -1,76 +1,57 @@
 # Roadmap
 
-Target: web-delivered, 60 FPS ASL perception stack (hands + face + pose + object context) with a guardrail-first PhraseBuilder and an AvatarEngine that can animate the same model outputs via OpenPose.
+Target: web-delivered, 60 FPS ASL perception stack with guardrail-first PhraseBuilder output that feeds both OpenAI-compatible responses and an AvatarEngine driven by the same landmarks/glosses.
 
-## Key takeaways from `janietools`
-- Performance tricks worth keeping: SharedArrayBuffer ring buffers for landmarks, worker pool for recognition, Kalman filtering, adaptive landmark sampling, zero-allocation WebGL2 renderer with pre-packed buffers.
-- Architecture issues to avoid: tightly coupled UI, duplicated configs between tracker/recognizer, and sparse testing around worker failure/recovery.
-- Useful utilities: LandmarkPacker, BoneManager connection map, PriorityManager + ViewportImportanceCalculator, DWT compressors for bandwidth trimming, PerformanceMonitor for per-stage FPS.
-- Bottlenecks: MediaPipe Holistic on main thread, ad-hoc model loading, minimal dataset hygiene, and gesture validation logic that could be stronger for phrase-level output.
+## Current foundation
+- MediaPipe Tasks tracker (GPU) streaming pose/hand/face into a SharedArrayBuffer via `LandmarkBuffer`, surfaced to both renderer and recognizer worker.
+- WebGL2 HUD/renderer showing live landmarks, perf metrics, SAB availability, and tracker state.
+- ONNX recognizer worker (onnxruntime-web) with adaptive cadence, per-modality quality, and synthetic fallback.
+- PhraseBuilder with temporal windows, affect/audio weighting, hand-drop finalization, and guardrail rationales surfaced in the UI.
+- SpeechCapture bias via Web Speech API; motion estimator from pose world landmarks; RagHelper glossary/context for top glosses.
+- Full How2Sign training/export pipeline (contrastive encoder + classifier logits + retrieval index) emitting `public/models/*` assets.
 
-## MediaPipe practices (current snapshot)
-- Use MediaPipe Tasks (JS): `HandLandmarker`, `PoseLandmarker`, `FaceLandmarker`, `ImageSegmenter`, `ObjectDetector`. They run via Wasm + WebGL; keep Holistic as a fallback when synchronization across modalities needs to be simpler.
-- Configuration: enable SIMD, set `delegate: "GPU"` when available; pin model complexity per surface (higher for hands, medium for pose, tuned face subsets for ASL cues). Keep 1–2 hands max for latency; face landmarks can be subsetted to brow/eyes/mouth indices.
-- Delivery: host models with COOP/COEP headers for SharedArrayBuffer; lazy-load models and warm up on a static frame to stabilize timing.
-- Data handling: keep world landmarks where available (pose/hand world coords) for depth-aware signing; normalize landmarks in workers, not on the main thread.
-- Reliability: track dropped frames and health-check tasks; fall back to CPU delegate gracefully; throttle object detector to a lower cadence than hands/pose.
+## MediaPipe practices (kept)
+- Prefer MediaPipe Tasks (`HandLandmarker`, `PoseLandmarker`, `FaceLandmarker`) with GPU delegates and SIMD; keep Holistic as a fallback only if synchronization across modalities regresses.
+- Host models with COOP/COEP headers for SharedArrayBuffer; lazy-load and warm up on a static frame to stabilize timing.
+- Keep world landmarks for depth-aware signing; normalize in workers; track dropped frames and throttle detectors independently when we add more modalities.
 
-## Architecture blueprint
-- Frontend shell: Vite + TypeScript. Strict lint/format; unit tests around math utilities and PhraseBuilder guardrails.
-- Tracking layer: unified Tracker interface that can swap between Tasks and Holistic; manages camera, resolution policy, COOP/COEP checks, and exposes SharedArrayBuffer handles when available.
-- Worker pipeline: pool for recognition and optional for preprocessing; SharedArrayBuffer ring for landmarks; message schema for metrics/errors. Include auto-restart and load balancing.
-- Rendering: WebGL2 renderer with double-buffered typed arrays, BoneManager-style connection mapping, Kalman/EMA toggles, adaptive sampling hooks for face/pose/hands. Leave a switch to experiment with WebGPU later.
-- PhraseBuilder guardrails: temporal window with hold/transition validation, multi-channel evidence (hands, mouth, brow, torso orientation), coarticulation filters, per-phrase hysteresis, and safety states before emitting.
-- Response layer: model loader for ONNX/TFJS + label metadata, RAG glossary fetcher, and a metatagged prompt schema that can be sent to OpenAI-compatible APIs for full responses.
-- AvatarEngine: OpenPose-style target builder that consumes recognizer + PhraseBuilder output and drives a 3D avatar rig with dynamic timing and safety-aware interpolation.
-- Telemetry & UX: on-canvas perf HUD + console stream; tasteful UI with start/stop, quality presets, OAuth hooks, debug overlays; accessibility first (keyboard control, color-safe).
+## Forward blueprint
+- Tracking layer: unified `Tracker` interface to allow future Holistic/WebGPU/WebWorker experiments; keep SAB-first with structured clone fallback.
+- Recognition: ONNX-first worker with RAG hooks and explicit payload schema for downstream responders; add health checks and restart on failure.
+- Guardrails: richer phrase metadata (handedness, facial cues, sensitivity), multi-modal agreement, hysteresis, and “muted/needs-confirmation” states surfaced to UI/API payloads.
+- Response bridge: metatagged prompt schema (gloss history, confidence, safety, context, affect/motion) for OpenAI-compatible APIs; clear abstain/redaction paths.
+- AvatarEngine: OpenPose/GLTF target builder consuming PhraseBuilder/RAG output; easing/dwell tuned to phrase cadence; safety-aware fallback animations.
+- Tooling: record/replay harness, regression clips, and perf dashboards; Vitest for math/guardrail/unit coverage; accessibility/keyboard-first UI polish.
 
-## Guardrails & PhraseBuilder direction
-- Enforce agreement across modalities (hands + brow/mouth + torso) before emitting; drop/flag if any modality confidence dips.
-- Hysteresis and dwell-time thresholds per phrase; configurable windowing for short vs. long phrases.
-- Context gates: vocabulary metadata (handedness, facial cues, object references) plus detector context to prevent unsafe/incorrect phrases.
-- Safety states: “holding”, “needs-confirmation”, “muted” modes; surface to UI and to the API payload for downstream systems.
-
-## AvatarEngine direction
-- Inputs: PhraseBuilder events + RAG/API response; align timing to recognizer window.
-- Motion targets: generate OpenPose keyframes (or retarget to GLTF skeleton) with easing and dwell tuned to phrase-level cadence.
-- Blend shapes: map brow/mouth flags to facial targets; support fallback “neutral” animation when modality confidence is low.
-- Delivery: runs off the main thread when possible; uses the same SharedArrayBuffer-normalized landmarks for latency parity with recognition.
-
-## Roadmap phases
-1) Baseline tracker & renderer
-   - Keep MediaPipe Tasks + GPU delegate with COOP/COEP checks; verify SAB path + HUD metrics.
-   - Stabilize WebGL2 renderer (landmarks + connections) and target 60 FPS on sample feed.
-2) Guardrail-ready recognition core
-   - Harden LandmarkBuffer + worker loop; add latency/adaptive sampling policies.
-   - Implement PhraseBuilder v1: modality gates, hold/transition timers, hysteresis, per-phrase metadata.
-   - Add unit tests for PhraseBuilder windows, gating, and drop/emit logic.
-3) Response/API bridge
-   - Define metatagged prompt schema that packages gloss history, confidence, and safety state for OpenAI-compatible calls.
-   - Wire RAG glossary enrichment and response templating; add clear redaction/abstain paths.
-   - Plumb HUD/UI to display API latency, guardrail state, and current context.
-4) AvatarEngine + animation stack
-   - Build OpenPose target generator; map PhraseBuilder output to timed keyframes with easing profiles.
-   - Prototype 3D avatar rig + blend shapes; add safety-aware fallback animation.
-   - Sync AvatarEngine timing with recognizer window and response text for lip/hand coordination.
-5) Data/audio expansion
-   - Add audio input -> speech recognizer hook for non-ASL speakers feeding PhraseBuilder prompts.
-   - Dataset ingestion + training scripts (How2Sign, ASL Citizen, custom captures); quantized exports and regression clips.
-   - Object/context detector cadence + fusion into PhraseBuilder for referential signs.
-6) Productization & hardening
+## Phases
+1) Guardrail + payload hardening
+   - Expand vocabulary/phrase metadata (handedness, affect requirements, safety sensitivity).
+   - Add PhraseBuilder unit tests, regression fixtures, and payload snapshots; expose guardrail state cleanly for downstream consumers.
+   - Improve motion/affect signals and tune hysteresis/cooloff defaults for noisy environments.
+2) API/responder bridge
+   - Define metatagged prompt schema + client stub for OpenAI-compatible calls; stream payloads via fetch/Server-Sent Events.
+   - Surface responder latency/errors in the HUD; add redaction/abstain states to the UI and payloads.
+3) AvatarEngine + animation stack
+   - Generate OpenPose/GLTF targets from PhraseBuilder events with timed easing; map affect/mouth cues to blend shapes.
+   - Keep timing aligned with recognizer windows and responder text for lip/hand sync; profile off-main-thread delivery.
+4) Recording/replay + perf harness
+   - Add record/replay of SAB streams and hypotheses for deterministic debugging; ship sample clips.
+   - Perf dashboards (fps, latency histograms, dropped frames) and watchdogs for tracker/worker health.
+5) Data/model expansion
+   - Add ASL Citizen/custom capture ingestion; quantized exports; regression index for RAG/SignX.
+   - Explore additional modalities (object context, segmentation) at lower cadence and fuse into guardrails.
+6) Productization
    - OAuth/session flow for protected endpoints; rate limits and privacy toggles.
-   - Resilience: worker restart, CPU delegate fallback, record/replay perf harness.
-   - UI refinement, accessibility, localization scaffolding; PWA + hosting notes with COOP/COEP.
+   - Accessibility/localization polish; PWA + hosting guidance with COOP/COEP.
 
 ## Immediate next steps
-- Finalize guardrail requirements and PhraseBuilder metadata (handedness, facial cues, hold times).
-- Add PhraseBuilder unit tests and HUD surfacing for guardrail state.
-- Define API payload schema (metatagged prompt + safety flags) and client stub for OpenAI-compatible calls.
-- Draft AvatarEngine interface: inputs from PhraseBuilder/RAG, outputs as OpenPose keyframes + blend shape cues.
-- Verify TasksTracker + renderer at 60 FPS with SAB path; document COOP/COEP deployment recipe.
+- Lock the payload schema that combines gloss/phrase stream, guardrail state, affect/motion, transcript, and context for both responder and AvatarEngine.
+- Add PhraseBuilder/guardrail unit tests and snapshot fixtures; tune affect/audio weighting defaults with recorded clips.
+- Wire responder stub (OpenAI-compatible) and surface latency/errors in the HUD + console payloads.
+- Prototype AvatarEngine target builder interface that consumes PhraseBuilder events and RAG context.
 
 ## Risks & mitigations
-- SharedArrayBuffer availability: ship COOP/COEP guidance, fallback to structured clone with reduced FPS.
-- Model size/perf: prefer quantized TFJS models; keep sequence length configurable; benchmark per target device class.
-- Data quality: enforce preprocessing scripts, train/val/test splits, and signer diversity; avoid overfitting to frontal poses.
-- Browser variance: test Chrome/Safari/Firefox; guard WebGL2 features; keep CPU delegate path alive.
+- SharedArrayBuffer availability: continue shipping COOP/COEP guidance and keep structured-clone fallback with reduced FPS.
+- Model size/perf: benchmark ONNX vs TFJS, allow sequence length/config tuning per device class, and keep quantized exports ready.
+- Data quality: enforce preprocessing hygiene, signer diversity, and train/val/test splits; store regression clips for reproducibility.
+- Browser variance: guard WebGL2 features, test Chrome/Safari/Firefox, keep CPU delegate fallback alive.
