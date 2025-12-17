@@ -1,4 +1,6 @@
 export type Handedness = 'left' | 'right' | 'both' | 'either';
+export type AffectExpectation = 'neutral' | 'question' | 'positive' | 'emphasis';
+export type Sensitivity = 'none' | 'low' | 'high';
 
 export interface VocabularyEntry {
   id: string;
@@ -24,4 +26,14 @@ export interface PhraseDefinition {
   components: PhraseComponent[];
   allowCoarticulation?: boolean;
   maxGapMs?: number;
+  affect?: {
+    required?: AffectExpectation[];
+    allowed?: AffectExpectation[];
+    forbid?: AffectExpectation[];
+    minConfidence?: number;
+    weight?: number;
+  };
+  sensitivity?: Sensitivity;
+  finalizeOnHandDrop?: boolean;
+  cooloffMs?: number;
 }

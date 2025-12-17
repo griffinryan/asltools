@@ -8,6 +8,8 @@ import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
+import { SpeechCapture, type TranscriptUpdate } from './speech';
+import { MotionEstimator } from './motion';
 
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
@@ -27,6 +29,11 @@ export class App {
   private ragContext: { title: string; body: string } | null = null;
   private lastGlossId: string | null = null;
   private labels: string[] = DEFAULT_LABELS;
+  private speech: SpeechCapture | null = null;
+  private transcript: TranscriptUpdate | null = null;
+  private micStatus: 'off' | 'listening' | 'unavailable' | 'error' = 'unavailable';
+  private motion: MotionEstimator | null = null;
+  private lastPayloadLog = 0;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -60,6 +67,8 @@ export class App {
     this.rag = new RagHelper();
     this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
+    this.setupSpeech();
+    this.motion = new MotionEstimator(this.tracker.getBuffers());
 
     await this.tracker.initialize();
     this.hud.setSharedArrayBufferStatus(
@@ -75,6 +84,7 @@ export class App {
     if (this.running) return;
 
     await this.tracker.start();
+    this.speech?.start();
     this.recognizer?.postMessage({
       type: 'init',
       buffers: this.tracker.getBuffers(),
@@ -95,6 +105,7 @@ export class App {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
+    this.speech?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
   }
@@ -120,9 +131,28 @@ export class App {
     }
 
     if (this.phraseBuilder && this.phraseUI) {
+      const presence = this.tracker.getPresence();
+      const affect = this.tracker.getAffect();
+      const motion = this.motion ? this.motion.update(timestamp) : null;
+      this.phraseBuilder.updateContext(timestamp, {
+        handsPresent: presence.handsPresent,
+        affect,
+        audioBias: this.buildAudioBias()
+      });
       const snapshot = this.phraseBuilder.snapshot(timestamp);
       this.maybeUpdateContext(snapshot);
-      this.phraseUI.render(snapshot, this.lastLatencyMs ?? undefined, this.ragContext ?? undefined);
+      this.phraseUI.render(
+        snapshot,
+        this.lastLatencyMs ?? undefined,
+        this.ragContext ?? undefined,
+        {
+          transcript: this.transcript,
+          micStatus: this.micStatus,
+          mode: presence.handsPresent ? 'asl+audio' : 'audio-only',
+          motion
+        }
+      );
+      this.maybeLogPayload(timestamp, snapshot, presence, affect ?? undefined, motion ?? undefined);
     }
     this.rafId = requestAnimationFrame(this.frame);
   };
@@ -182,5 +212,54 @@ export class App {
       console.warn('Falling back to default labels', err);
       return DEFAULT_LABELS;
     }
+  }
+
+  private setupSpeech(): void {
+    this.speech = new SpeechCapture({
+      onStatus: (status) => {
+        this.micStatus = status;
+      },
+      onTranscript: (update) => {
+        this.transcript = update;
+      }
+    });
+  }
+
+  private buildAudioBias() {
+    if (!this.transcript || !this.transcript.text) return undefined;
+    const keywords = Array.from(
+      new Set(
+        this.transcript.text
+          .split(/\s+/)
+          .map((w) => w.replace(/[^a-zA-Z]/g, '').toUpperCase())
+          .filter((w) => w.length > 2)
+      )
+    ).slice(0, 8);
+    const confidence = Math.min(1, Math.max(0, this.transcript.confidence || 0.5));
+    return { keywords, confidence };
+  }
+
+  private maybeLogPayload(
+    now: number,
+    snapshot: ReturnType<PhraseBuilder['snapshot']>,
+    presence: ReturnType<NonNullable<App['tracker']>['getPresence']>,
+    affect?: ReturnType<NonNullable<App['tracker']>['getAffect']> | undefined,
+    motion?: ReturnType<MotionEstimator['update']> | undefined
+  ) {
+    if (now - this.lastPayloadLog < 750) return;
+    this.lastPayloadLog = now;
+    const payload = {
+      mode: presence.handsPresent ? 'asl+audio' : 'audio-only',
+      affect,
+      motion,
+      content: {
+        finalizedPhrase: snapshot.finalized?.title ?? null,
+        phrases: snapshot.phrases.map((p) => ({ id: p.id, state: p.state, confidence: p.confidence })),
+        glosses: snapshot.topGlosses.slice(0, 3)
+      },
+      transcript: this.transcript ?? null,
+      safety: snapshot.guardrail
+    };
+    console.debug('payload', payload);
   }
 }

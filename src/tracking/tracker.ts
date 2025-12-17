@@ -19,10 +19,27 @@ export interface TrackerBuffers {
   isShared: boolean;
 }
 
+export interface PresenceSnapshot {
+  handsPresent: boolean;
+  facePresent: boolean;
+  posePresent: boolean;
+  counts: Uint32Array;
+  lastUpdated: number;
+}
+
+export interface AffectState {
+  bucket: string;
+  confidence: number;
+  updatedAt: number;
+  features: Record<string, number>;
+}
+
 export interface Tracker {
   initialize(): Promise<void>;
   start(): Promise<void>;
   stop(): void;
   getMetrics(): TrackerMetrics;
   getBuffers(): TrackerBuffers;
+  getPresence(): PresenceSnapshot;
+  getAffect(): AffectState | null;
 }
