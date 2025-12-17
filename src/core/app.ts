@@ -3,7 +3,8 @@ import { HUD } from '../rendering/hud';
 import { ensureCrossOriginIsolation } from '../lib/coop-coep';
 import { TasksTracker } from '../tracking/mediapipe-tasks-tracker';
 import type { Tracker } from '../tracking/tracker';
-import { ThreeAvatarRenderer, type AvatarStatus } from '../rendering/avatar-three';
+import type { ThreeAvatarRenderer, AvatarStatus } from '../rendering/avatar-three';
+import { AnimationEngine } from '../animation/engine';
 import { sampleVocabulary } from '../vocab/sample';
 import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
@@ -37,6 +38,7 @@ export class App {
   private micStatus: 'off' | 'listening' | 'unavailable' | 'error' = 'unavailable';
   private motion: MotionEstimator | null = null;
   private lastPayloadLog = 0;
+  private animator: AnimationEngine | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -233,11 +235,24 @@ export class App {
   private setupAvatar(): void {
     if (!this.avatarCanvas) return;
     const statusEl = document.getElementById('avatarStatus');
-    this.avatarRenderer = new ThreeAvatarRenderer(this.avatarCanvas, {
-      onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl)
-    });
-    this.avatarRenderer
-      .load('/avatars/anime_girl.glb', (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl))
+    import('../rendering/avatar-three')
+      .then(({ ThreeAvatarRenderer: Renderer }) => {
+        this.animator = new AnimationEngine();
+        this.avatarRenderer = new Renderer(this.avatarCanvas as HTMLCanvasElement, {
+          onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl),
+          onUpdate: (delta, elapsed) => (this.animator ? this.animator.update(delta, elapsed) : false)
+        });
+        return this.avatarRenderer.load(
+          '/avatars/anime_girl.glb',
+          (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl)
+        );
+      })
+      .then(() => {
+        if (this.animator && this.avatarRenderer) {
+          const root = this.avatarRenderer.getModelRoot();
+          if (root) this.animator.bind(root);
+        }
+      })
       .catch((err: unknown) => {
         console.error('Failed to load avatar', err);
         this.updateAvatarStatus('error', statusEl);
