@@ -1,0 +1,159 @@
+import {
+  AmbientLight,
+  Box3,
+  Color,
+  DirectionalLight,
+  PerspectiveCamera,
+  Scene,
+  SRGBColorSpace,
+  Vector3,
+  WebGLRenderer
+} from 'three';
+import type { Object3D } from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+
+export type AvatarStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+interface AvatarOptions {
+  onStatus?: (state: AvatarStatus) => void;
+  maxDevicePixelRatio?: number;
+}
+
+export class ThreeAvatarRenderer {
+  private renderer: WebGLRenderer;
+  private scene: Scene;
+  private camera: PerspectiveCamera;
+  private controls: OrbitControls;
+  private loader: GLTFLoader;
+  private status: AvatarStatus = 'idle';
+  private dprCap: number;
+  private needsRender = true;
+  private rendering = false;
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(private canvas: HTMLCanvasElement, options: AvatarOptions = {}) {
+    this.dprCap = options.maxDevicePixelRatio ?? 1.75;
+    this.scene = new Scene();
+    this.scene.background = new Color(0x06070b);
+
+    this.camera = new PerspectiveCamera(50, 1, 0.1, 100);
+    this.camera.position.set(0, 1.5, 4);
+
+    this.renderer = new WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      alpha: true
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.dprCap));
+    this.renderer.setSize(this.canvas.clientWidth || 1, this.canvas.clientHeight || 1, false);
+    this.renderer.outputColorSpace = SRGBColorSpace;
+    this.renderer.toneMappingExposure = 1.0;
+
+    this.controls = new OrbitControls(this.camera, this.canvas);
+    this.controls.enableDamping = true;
+    this.controls.target.set(0, 1.1, 0);
+    this.controls.addEventListener('change', () => this.requestRender());
+
+    this.loader = new GLTFLoader();
+
+    this.addLights();
+    this.attachResize();
+    this.setStatus('idle', options.onStatus);
+    this.requestRender();
+  }
+
+  async load(url: string, onStatus?: (state: AvatarStatus) => void): Promise<void> {
+    this.setStatus('loading', onStatus);
+    try {
+      const glb = await this.loader.loadAsync(url);
+      this.scene.clear();
+      this.addLights(); // re-add after clear
+      this.scene.add(glb.scene);
+      this.frameCamera(glb.scene);
+      this.setStatus('ready', onStatus);
+      this.requestRender();
+    } catch (err) {
+      console.error('Avatar load failed', err);
+      this.setStatus('error', onStatus);
+      throw err;
+    }
+  }
+
+  destroy(): void {
+    this.controls.dispose();
+    this.renderer.dispose();
+    if (this.resizeObserver) this.resizeObserver.disconnect();
+  }
+
+  private renderLoop = () => {
+    const changed = this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    if (this.needsRender || changed) {
+      this.needsRender = false;
+      requestAnimationFrame(this.renderLoop);
+    } else {
+      this.rendering = false;
+    }
+  };
+
+  private addLights(): void {
+    const key = new DirectionalLight(0xffffff, 1.0);
+    key.position.set(1.2, 1.8, 1.6);
+    const fill = new DirectionalLight(0xaecbff, 0.4);
+    fill.position.set(-1.4, 0.6, -1.2);
+    const ambient = new AmbientLight(0x445566, 0.5);
+    this.scene.add(key, fill, ambient);
+  }
+
+  private frameCamera(object: Object3D): void {
+    const bounds = new Box3().setFromObject(object);
+    const size = new Vector3();
+    const center = new Vector3();
+    bounds.getSize(size);
+    bounds.getCenter(center);
+
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const fitOffset = 1.6;
+    const distance = (maxDim / (2 * Math.tan((Math.PI * this.camera.fov) / 360))) * fitOffset;
+
+    const direction = new Vector3(0, 0, 1);
+    this.camera.position.copy(center.clone().add(direction.multiplyScalar(distance)));
+    this.camera.near = Math.max(0.1, distance / 10);
+    this.camera.far = distance * 20;
+    this.camera.updateProjectionMatrix();
+
+    this.controls.target.copy(center);
+    this.controls.update();
+  }
+
+  private attachResize(): void {
+    const resize = () => {
+      const width = this.canvas.clientWidth || 1;
+      const height = this.canvas.clientHeight || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, this.dprCap);
+      this.renderer.setPixelRatio(dpr);
+      this.renderer.setSize(width, height, false);
+      this.camera.aspect = width / height;
+      this.camera.updateProjectionMatrix();
+      this.requestRender();
+    };
+    this.resizeObserver = new ResizeObserver(resize);
+    this.resizeObserver.observe(this.canvas);
+    window.addEventListener('resize', resize);
+    resize();
+  }
+
+  private requestRender(): void {
+    this.needsRender = true;
+    if (!this.rendering) {
+      this.rendering = true;
+      requestAnimationFrame(this.renderLoop);
+    }
+  }
+
+  private setStatus(state: AvatarStatus, cb?: (state: AvatarStatus) => void) {
+    this.status = state;
+    cb?.(state);
+  }
+}

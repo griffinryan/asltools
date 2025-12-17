@@ -10,10 +10,13 @@
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^0.10.12",
-    "onnxruntime-web": "^1.17.1"
+    "gl-matrix": "^3.4.4",
+    "onnxruntime-web": "^1.17.1",
+    "three": "^0.182.0"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
+    "@types/three": "^0.182.0",
     "typescript": "^5.3.3",
     "vite": "^5.0.0"
   }

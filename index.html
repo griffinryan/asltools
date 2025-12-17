@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ASL Tools</title>
+    <link rel="preload" href="/avatars/anime_girl.glb" as="fetch" type="model/gltf-binary" crossorigin="anonymous" />
     <style>
       :root {
         color-scheme: dark;
@@ -47,23 +48,43 @@
       }
       main {
         display: grid;
-        grid-template-columns: minmax(0, 2.2fr) minmax(320px, 0.8fr);
+        grid-template-rows: minmax(520px, 58vh) auto;
         gap: 16px;
         padding: 16px;
         height: calc(100vh - 84px);
       }
       #stage {
-        position: relative;
         border: 1px solid rgba(255,255,255,0.06);
         border-radius: 16px;
-        overflow: hidden;
-        background: #05060a;
-        min-height: 600px;
+        background: linear-gradient(135deg, rgba(8,11,19,0.85), rgba(8,11,19,0.95));
+        padding: 12px;
         display: grid;
-        place-items: center;
+        grid-template-rows: auto 1fr;
+        gap: 10px;
+        min-height: 520px;
+      }
+      #stageHeader {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 4px;
+      }
+      #stageGrid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 12px;
+        height: 100%;
+      }
+      .pane {
+        position: relative;
+        border: 1px solid rgba(255,255,255,0.06);
+        border-radius: 12px;
+        overflow: hidden;
+        background: radial-gradient(circle at 40% 40%, rgba(80,190,255,0.03), rgba(5,6,10,0.95));
       }
       #canvas,
-      #webcam {
+      #webcam,
+      #avatarCanvas {
         position: absolute;
         inset: 0;
         width: 100%;
@@ -79,13 +100,35 @@
         pointer-events: none;
         z-index: 2;
       }
+      #avatarCanvas {
+        background: radial-gradient(circle at 50% 20%, rgba(80,190,255,0.05), rgba(5,6,10,0.9));
+      }
+      .pane-header {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        z-index: 4;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 10px;
+        background: rgba(8,11,19,0.85);
+        border: 1px solid rgba(255,255,255,0.06);
+      }
+      #infoRow {
+        display: grid;
+        grid-template-columns: minmax(320px, 0.9fr) minmax(0, 1.1fr);
+        gap: 16px;
+        align-items: start;
+      }
       #hud {
         padding: 16px;
         border: 1px solid rgba(255,255,255,0.06);
         border-radius: 12px;
         background: linear-gradient(135deg, rgba(26,32,44,0.85), rgba(8,11,19,0.95));
         backdrop-filter: blur(10px);
-        max-height: calc(100vh - 120px);
+        max-height: none;
         overflow: auto;
       }
       #phrasePanel {
@@ -285,58 +328,81 @@
     </header>
     <main>
       <section id="stage">
-        <canvas id="canvas"></canvas>
-        <video id="webcam" playsinline muted></video>
-      </section>
-      <section id="hud">
-        <div class="metric"><span>FPS</span><span id="fps" class="badge">0</span></div>
-        <div class="metric"><span>Frame time</span><span id="frameTime" class="badge">0 ms</span></div>
-        <div class="metric"><span>Landmarks</span><span id="landmarkCount" class="badge">0 / 543</span></div>
-        <div class="metric"><span>SharedArrayBuffer</span><span id="sab" class="badge">unknown</span></div>
-        <div class="metric"><span>Tracker</span><span id="trackerState" class="badge">idle</span></div>
-      </section>
-      <section id="phrasePanel">
-        <div class="section-title">
-          <span>ASL Recognition</span>
-          <span id="recognizerLatency" class="badge">– ms</span>
-        </div>
-        <div style="margin-bottom: 10px; font-size: 12px; opacity: 0.8;">
-          Streaming gloss + phrase matches with guardrails, affect, and hand-drop finalization.
-        </div>
-        <div class="recognition-grid">
-          <div id="streamPanel">
-            <div style="font-weight: 600; margin: 6px 0 6px 0;">Gloss stream</div>
-            <div id="glossList"></div>
-            <div style="font-weight: 600; margin: 14px 0 6px 0;">Context</div>
-            <div id="ragContext">Awaiting detection…</div>
-          </div>
-          <div id="builderPanel">
-            <header>
-              <div style="font-weight: 600;">Phrase Builder</div>
-              <div id="handPresence" class="badge">Hands: unknown</div>
-            </header>
-            <div style="display:flex; gap:8px; flex-wrap: wrap; margin-bottom: 6px;">
-              <span id="modeBadge" class="badge">Mode: asl+audio</span>
-              <span id="micBadge" class="badge">Mic: off</span>
-            </div>
-            <div class="affect">
-              <span class="badge" id="affectBadge">Affect: neutral</span>
-              <span id="guardrailBadge" class="badge">Guardrail: clear</span>
-            </div>
-            <div style="margin-bottom:8px;">
-              <div style="font-weight:600; margin-bottom:4px;">Transcript</div>
-              <div id="transcriptPreview">No transcript yet.</div>
-            </div>
-            <div style="margin-bottom:8px;">
-              <div style="font-weight:600; margin-bottom:4px;">Affect & motion</div>
-              <div id="motionPanel">No pose data yet.</div>
-            </div>
-            <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
-            <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>
-            <div id="phraseList"></div>
-            <div id="guardrailLog" class="rationale"></div>
+        <div id="stageHeader">
+          <div style="font-weight: 600; opacity: 0.85;">Realtime split view</div>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <span class="badge" id="avatarStatus">Avatar: idle</span>
           </div>
         </div>
+        <div id="stageGrid">
+          <div id="visionPane" class="pane">
+            <div class="pane-header">
+              <span style="font-weight:600;">Webcam + HUD</span>
+              <span class="badge" id="trackerBadge">Tracker</span>
+            </div>
+            <canvas id="canvas"></canvas>
+            <video id="webcam" playsinline muted></video>
+          </div>
+          <div id="avatarPane" class="pane">
+            <div class="pane-header">
+              <span style="font-weight:600;">Avatar Preview</span>
+              <span class="badge" id="avatarBadge">Orbit to inspect</span>
+            </div>
+            <canvas id="avatarCanvas"></canvas>
+          </div>
+        </div>
+      </section>
+      <section id="infoRow">
+        <section id="hud">
+          <div class="metric"><span>FPS</span><span id="fps" class="badge">0</span></div>
+          <div class="metric"><span>Frame time</span><span id="frameTime" class="badge">0 ms</span></div>
+          <div class="metric"><span>Landmarks</span><span id="landmarkCount" class="badge">0 / 543</span></div>
+          <div class="metric"><span>SharedArrayBuffer</span><span id="sab" class="badge">unknown</span></div>
+          <div class="metric"><span>Tracker</span><span id="trackerState" class="badge">idle</span></div>
+        </section>
+        <section id="phrasePanel">
+          <div class="section-title">
+            <span>ASL Recognition</span>
+            <span id="recognizerLatency" class="badge">– ms</span>
+          </div>
+          <div style="margin-bottom: 10px; font-size: 12px; opacity: 0.8;">
+            Streaming gloss + phrase matches with guardrails, affect, and hand-drop finalization.
+          </div>
+          <div class="recognition-grid">
+            <div id="streamPanel">
+              <div style="font-weight: 600; margin: 6px 0 6px 0;">Gloss stream</div>
+              <div id="glossList"></div>
+              <div style="font-weight: 600; margin: 14px 0 6px 0;">Context</div>
+              <div id="ragContext">Awaiting detection…</div>
+            </div>
+            <div id="builderPanel">
+              <header>
+                <div style="font-weight: 600;">Phrase Builder</div>
+                <div id="handPresence" class="badge">Hands: unknown</div>
+              </header>
+              <div style="display:flex; gap:8px; flex-wrap: wrap; margin-bottom: 6px;">
+                <span id="modeBadge" class="badge">Mode: asl+audio</span>
+                <span id="micBadge" class="badge">Mic: off</span>
+              </div>
+              <div class="affect">
+                <span class="badge" id="affectBadge">Affect: neutral</span>
+                <span id="guardrailBadge" class="badge">Guardrail: clear</span>
+              </div>
+              <div style="margin-bottom:8px;">
+                <div style="font-weight:600; margin-bottom:4px;">Transcript</div>
+                <div id="transcriptPreview">No transcript yet.</div>
+              </div>
+              <div style="margin-bottom:8px;">
+                <div style="font-weight:600; margin-bottom:4px;">Affect & motion</div>
+                <div id="motionPanel">No pose data yet.</div>
+              </div>
+              <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
+              <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>
+              <div id="phraseList"></div>
+              <div id="guardrailLog" class="rationale"></div>
+            </div>
+          </div>
+        </section>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

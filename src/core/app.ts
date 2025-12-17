@@ -3,6 +3,7 @@ import { HUD } from '../rendering/hud';
 import { ensureCrossOriginIsolation } from '../lib/coop-coep';
 import { TasksTracker } from '../tracking/mediapipe-tasks-tracker';
 import type { Tracker } from '../tracking/tracker';
+import { ThreeAvatarRenderer, type AvatarStatus } from '../rendering/avatar-three';
 import { sampleVocabulary } from '../vocab/sample';
 import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
@@ -24,6 +25,8 @@ export class App {
   private phraseBuilder: PhraseBuilder | null = null;
   private phraseUI: PhraseUI | null = null;
   private recognizer: Worker | null = null;
+  private avatarCanvas: HTMLCanvasElement | null = null;
+  private avatarRenderer: ThreeAvatarRenderer | null = null;
   private lastLatencyMs: number | null = null;
   private rag: RagHelper | null = null;
   private ragContext: { title: string; body: string } | null = null;
@@ -42,6 +45,7 @@ export class App {
   async initialize(): Promise<void> {
     this.videoEl = document.getElementById('webcam') as HTMLVideoElement | null;
     this.canvasEl = document.getElementById('canvas') as HTMLCanvasElement | null;
+    this.avatarCanvas = document.getElementById('avatarCanvas') as HTMLCanvasElement | null;
 
     if (!this.videoEl || !this.canvasEl) {
       throw new Error('Canvas or video element missing from DOM');
@@ -69,6 +73,7 @@ export class App {
     this.startRecognizerWorker(this.tracker.getBuffers());
     this.setupSpeech();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
+    this.setupAvatar();
 
     await this.tracker.initialize();
     this.hud.setSharedArrayBufferStatus(
@@ -223,6 +228,26 @@ export class App {
         this.transcript = update;
       }
     });
+  }
+
+  private setupAvatar(): void {
+    if (!this.avatarCanvas) return;
+    const statusEl = document.getElementById('avatarStatus');
+    this.avatarRenderer = new ThreeAvatarRenderer(this.avatarCanvas, {
+      onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl)
+    });
+    this.avatarRenderer
+      .load('/avatars/anime_girl.glb', (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl))
+      .catch((err: unknown) => {
+        console.error('Failed to load avatar', err);
+        this.updateAvatarStatus('error', statusEl);
+      });
+  }
+
+  private updateAvatarStatus(state: AvatarStatus, el: HTMLElement | null) {
+    if (!el) return;
+    el.textContent = `Avatar: ${state}`;
+    el.dataset.state = state;
   }
 
   private buildAudioBias() {
