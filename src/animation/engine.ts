@@ -7,9 +7,27 @@ import { clampScalar, updateSpringVec } from './physics';
 
 export enum AvatarState {
   Idle = 'idle',
-  Gesture = 'gesture',
+  Locomotion = 'locomotion',
   Emote = 'emote'
 }
+
+export type AnimatorInputs = {
+  headYaw?: number;
+  headPitch?: number;
+  torsoLean?: number;
+  motionEnergy?: number;
+  visibilityOk?: boolean;
+  velocityZ?: number;
+  triggerTwirl?: boolean;
+  triggerHipPop?: boolean;
+};
+
+type Transition = {
+  from: AvatarState;
+  to: AvatarState;
+  t: number;
+  duration: number;
+};
 
 interface IdleConfig {
   bobAmplitude: number;
@@ -19,6 +37,17 @@ interface IdleConfig {
   swayAmplitude: number;
   swayFrequency: number;
 }
+
+type LegMetrics = {
+  left: { upper: number; lower: number };
+  right: { upper: number; lower: number };
+  footSpan: number;
+};
+
+type ArmMetrics = {
+  left: { upper: number; lower: number };
+  right: { upper: number; lower: number };
+};
 
 const DEFAULT_IDLE: IdleConfig = {
   bobAmplitude: 0.01,
@@ -31,6 +60,7 @@ const DEFAULT_IDLE: IdleConfig = {
 
 export class AnimationEngine {
   private state: AvatarState = AvatarState.Idle;
+  private transition: Transition | null = null;
   private rig: RigMap = {};
   private idle: IdleConfig = { ...DEFAULT_IDLE };
   private upperMask = new Set<Object3D>();
@@ -39,12 +69,35 @@ export class AnimationEngine {
   private clipTime = 0;
   private bindPose: BindPose | null = null;
   private comSpring = { pos: new V3(), vel: new V3(), k: 45, d: 12 };
+  private pelvisSpring = { pos: new V3(), vel: new V3(), k: 38, d: 10 };
   private leftArm = { angle: new V3(), velocity: new V3(), rest: new V3(-1.55, 0.1, 0.14) };
   private rightArm = { angle: new V3(), velocity: new V3(), rest: new V3(-1.55, -0.1, -0.14) };
   private lowerArmRest = { pitch: 0.32, yaw: 0, roll: 0 };
   private handRest = { pitch: 0.08, yaw: 0, roll: 0.1 };
   private footBaseYaw = 0.12;
   private noisePhase = Math.random() * Math.PI * 2;
+  private inputs: AnimatorInputs = {};
+  private gaitPhase = 0;
+  private twirl = { active: false, t: 0, duration: 1.4 };
+  private hipPop = { active: false, t: 0, duration: 1.1 };
+  private legMetrics: LegMetrics = {
+    left: { upper: 0.45, lower: 0.45 },
+    right: { upper: 0.45, lower: 0.45 },
+    footSpan: 0.18
+  };
+  private supportFoot: 'left' | 'right' = 'left';
+  private feet = {
+    left: { target: new V3(), state: 'plant' as 'plant' | 'swing', t: 0 },
+    right: { target: new V3(), state: 'plant' as 'plant' | 'swing', t: 0 }
+  };
+  private armMetrics: ArmMetrics = {
+    left: { upper: 0.35, lower: 0.32 },
+    right: { upper: 0.35, lower: 0.32 }
+  };
+  private armTargets = {
+    left: new V3(-0.08, 0, -0.05),
+    right: new V3(0.08, 0, -0.05)
+  };
 
   bindRig(model: Object3D): void {
     this.rig = mapRig(model);
@@ -53,6 +106,8 @@ export class AnimationEngine {
     this.lowerMask = rigMask(this.rig, 'lower');
     this.comSpring.pos.set(0, 0, 0);
     this.comSpring.vel.set(0, 0, 0);
+    this.pelvisSpring.pos.set(0, 0, 0);
+    this.pelvisSpring.vel.set(0, 0, 0);
     this.leftArm.angle.copy(this.leftArm.rest);
     this.leftArm.velocity.set(0, 0, 0);
     this.rightArm.angle.copy(this.rightArm.rest);
@@ -65,12 +120,7 @@ export class AnimationEngine {
         console.warn('Rig mapping missing bones', absent);
       }
     }
-    console.info(
-      'Rig mapped',
-      Object.entries(this.rig)
-        .map(([k, v]) => `${k}:${v?.name ?? 'none'}`)
-        .join(', ')
-    );
+    this.logRigInfo();
   }
 
   bindRigFromBones(bones: Object3D[]): void {
@@ -80,62 +130,136 @@ export class AnimationEngine {
     this.lowerMask = rigMask(this.rig, 'lower');
     this.comSpring.pos.set(0, 0, 0);
     this.comSpring.vel.set(0, 0, 0);
+    this.pelvisSpring.pos.set(0, 0, 0);
+    this.pelvisSpring.vel.set(0, 0, 0);
     this.leftArm.angle.copy(this.leftArm.rest);
     this.leftArm.velocity.set(0, 0, 0);
     this.rightArm.angle.copy(this.rightArm.rest);
     this.rightArm.velocity.set(0, 0, 0);
-    console.info(
-      'Rig mapped (bones)',
-      Object.entries(this.rig)
-        .map(([k, v]) => `${k}:${v?.name ?? 'none'}`)
-        .join(', ')
-    );
+    this.legMetrics = this.computeLegMetrics();
+    this.armMetrics = this.computeArmMetrics();
+    this.armTargets = this.computeArmTargets();
+    this.supportFoot = 'left';
+    this.initializeFeetTargets();
+    this.logRigInfo();
   }
 
-  setState(next: AvatarState): void {
-    this.state = next;
+  setState(next: AvatarState, duration = 0.25): void {
+    if (next === this.state) return;
+    this.transition = { from: this.state, to: next, t: 0, duration };
+  }
+
+  setInputs(inputs: AnimatorInputs): void {
+    this.inputs = { ...this.inputs, ...inputs };
+    if (inputs.triggerTwirl) {
+      this.twirl = { active: true, t: 0, duration: 1.4 };
+      this.setState(AvatarState.Emote, 0.2);
+    }
+    if (inputs.triggerHipPop) {
+      this.hipPop = { active: true, t: 0, duration: 1.1 };
+      this.setState(AvatarState.Emote, 0.2);
+    }
+    if (typeof inputs.velocityZ === 'number') {
+      const speed = Math.abs(inputs.velocityZ);
+      if (speed > 0.05) {
+        this.setState(AvatarState.Locomotion, 0.2);
+      } else if (!this.transition) {
+        this.setState(AvatarState.Idle, 0.2);
+      }
+    }
   }
 
   update(delta: number, elapsed: number): boolean {
     let touched = false;
-    if (this.state === AvatarState.Idle) {
-      touched = this.applyIdle(elapsed, delta);
+    if (this.transition) {
+      this.transition.t += delta;
+      if (this.transition.t >= this.transition.duration) {
+        this.state = this.transition.to;
+        this.transition = null;
+      }
+    }
+
+    const blend =
+      (this as any).stateBlend ??
+      ({
+        idle: this.state === AvatarState.Idle ? 1 : 0,
+        loco: this.state === AvatarState.Locomotion ? 1 : 0,
+        emote: this.state === AvatarState.Emote ? 1 : 0
+      } as { idle: number; loco: number; emote: number });
+
+    if (this.transition) {
+      const alpha = clampScalar(this.transition.t / this.transition.duration, 0, 1);
+      const smooth = alpha * alpha * (3 - 2 * alpha);
+      const from = this.transition.from;
+      const to = this.transition.to;
+      blend.idle = from === AvatarState.Idle ? 1 - smooth : to === AvatarState.Idle ? smooth : 0;
+      blend.loco = from === AvatarState.Locomotion ? 1 - smooth : to === AvatarState.Locomotion ? smooth : 0;
+      blend.emote = from === AvatarState.Emote ? 1 - smooth : to === AvatarState.Emote ? smooth : 0;
+      (this as any).stateBlend = blend;
+    } else {
+      blend.idle = this.state === AvatarState.Idle ? 1 : 0;
+      blend.loco = this.state === AvatarState.Locomotion ? 1 : 0;
+      blend.emote = this.state === AvatarState.Emote ? 1 : 0;
+      (this as any).stateBlend = blend;
+    }
+
+    const hasEmote = this.twirl.active || this.hipPop.active;
+
+    if (blend.idle > 0) {
+      touched = this.applyIdle(elapsed, delta, blend.idle) || touched;
       touched = this.applyClip(delta) || touched;
+    }
+    if (blend.loco > 0) {
+      touched = this.applyLocomotion(elapsed, delta, blend.loco) || touched;
+    }
+    if (blend.emote > 0 && hasEmote) {
+      touched = this.applyEmote(elapsed, delta, blend.emote) || touched;
     }
     return touched;
   }
 
-  private applyIdle(time: number, delta: number): boolean {
+  private applyIdle(time: number, delta: number, weight: number): boolean {
     if (!this.bindPose) return false;
     let touched = false;
     const { bobAmplitude, bobFrequency, breathScale, breathFrequency, swayAmplitude, swayFrequency } = this.idle;
-    const breath = Math.sin(time * Math.PI * 2 * breathFrequency) * breathScale;
-    const bobTarget = Math.sin(time * Math.PI * 2 * bobFrequency) * bobAmplitude;
-    const swayTarget = Math.sin(time * Math.PI * 2 * swayFrequency) * swayAmplitude;
+    const activity = clampScalar(this.inputs.motionEnergy ?? 0, 0, 1);
+    const breath = Math.sin(time * Math.PI * 2 * breathFrequency) * breathScale * (0.6 + 0.8 * activity);
+    const bobTarget = Math.sin(time * Math.PI * 2 * bobFrequency) * bobAmplitude * (0.7 + 0.8 * activity);
+    const swayTarget = Math.sin(time * Math.PI * 2 * swayFrequency) * swayAmplitude * (0.8 + 0.6 * activity);
     const foreAftTarget =
       Math.sin(time * Math.PI * 2 * (swayFrequency * 0.6) + Math.PI * 0.35) * (swayAmplitude * 0.35);
     const lowFreqNoise =
-      Math.sin(time * 0.7 + this.noisePhase) * 0.004 + Math.sin(time * 1.13 + this.noisePhase * 1.3) * 0.003;
+      Math.sin(time * 0.7 + this.noisePhase) * 0.003 + Math.sin(time * 1.13 + this.noisePhase * 1.3) * 0.002;
     const comTarget = new V3(swayTarget + lowFreqNoise * 0.4, bobTarget, foreAftTarget + lowFreqNoise * 0.3);
     updateSpringVec(this.comSpring, comTarget, delta);
+    // Keep COM within support polygon defined by feet span
+    const span = this.legMetrics.footSpan || 0.18;
+    const clampedX = clampScalar(comTarget.x, -span * 0.5, span * 0.5);
+    const pelvisTarget = new V3(clampedX, comTarget.y * 0.4, comTarget.z * 0.6);
+    updateSpringVec(this.pelvisSpring, pelvisTarget, delta);
 
     const com = this.comSpring.pos;
     const comVel = this.comSpring.vel;
     const swayNorm = clampScalar(swayAmplitude > 0 ? com.x / swayAmplitude : 0, -1, 1);
+    const headYaw = this.inputs.headYaw ?? 0;
+    const headPitch = this.inputs.headPitch ?? 0;
+    const torsoLean = this.inputs.torsoLean ?? 0;
 
     if (this.rig.hips) {
-      const roll = -com.x * 0.6;
-      const yaw = lowFreqNoise * 0.6;
-      applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, yaw, roll), com);
+      const roll = -com.x * 0.6 * weight;
+      const yaw = lowFreqNoise * 0.6 * weight;
+      const pelvisOffset = new V3().copy(this.pelvisSpring.pos).multiplyScalar(weight);
+      applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, yaw, roll), pelvisOffset);
       touched = true;
     }
     if (this.rig.chest) {
       const scale = 1 + breath;
-      const tilt = com.x * 0.25 + lowFreqNoise * 0.2;
+      const tilt = com.x * 0.25 + lowFreqNoise * 0.2 + torsoLean * 0.3 * weight;
+      const chestPitch = breath * 0.4 - 0.05 + headPitch * 0.3 * weight;
       applyOffset(
         this.rig.chest,
         this.bindPose,
-        quatFromEuler(breath * 0.4 - 0.05, lowFreqNoise * 0.5, -tilt),
+        quatFromEuler(chestPitch, lowFreqNoise * 0.5 + headYaw * 0.15 * weight, -tilt),
         undefined,
         new V3(scale, scale, scale)
       );
@@ -143,87 +267,136 @@ export class AnimationEngine {
     }
     if (this.rig.head) {
       const nod = breath * 1.2 + Math.sin(time * 0.6) * 0.05;
-      const tilt = -com.x * 0.35 + lowFreqNoise * 0.35;
-      applyOffset(this.rig.head, this.bindPose, quatFromEuler(nod, lowFreqNoise * 0.25, tilt));
+      const tilt = -com.x * 0.35 + lowFreqNoise * 0.35 + headYaw * 0.5 * weight;
+      const pitch = nod + headPitch * 0.7 * weight;
+      applyOffset(this.rig.head, this.bindPose, quatFromEuler(pitch, lowFreqNoise * 0.25 + headYaw * 0.3, tilt));
       touched = true;
     }
 
-    const kneeBend = -Math.abs(swayNorm) * 0.25;
-    if (this.rig.leftUpperLeg) {
-      applyOffset(this.rig.leftUpperLeg, this.bindPose, quatFromEuler(kneeBend, 0, 0));
-      touched = true;
-    }
-    if (this.rig.rightUpperLeg) {
-      applyOffset(this.rig.rightUpperLeg, this.bindPose, quatFromEuler(kneeBend, 0, 0));
-      touched = true;
-    }
-
-    touched = this.applyFeet(com, time) || touched;
+    touched = this.applyFeet(com, time, comVel, weight) || touched;
+    touched = this.applySpineAndClavicle(headYaw, headPitch, torsoLean, weight) || touched;
     touched = this.applyArms(com, comVel, lowFreqNoise, delta) || touched;
     return touched;
   }
 
-  private applyFeet(com: Vector3, time: number): boolean {
+  private applyFeet(com: Vector3, time: number, comVel: Vector3, weight: number): boolean {
     if (!this.bindPose) return false;
     const leftFoot = this.rig.leftFoot;
     const rightFoot = this.rig.rightFoot;
     if (!leftFoot && !rightFoot) return false;
-    const swayNorm = clampScalar(this.idle.swayAmplitude > 0 ? com.x / this.idle.swayAmplitude : 0, -1, 1);
-    const noise = Math.sin(time * 1.7 + this.noisePhase) * 0.01;
-    const baseYawL = this.footBaseYaw;
-    const baseYawR = -this.footBaseYaw;
-    const rollAmp = 0.08;
-    const pitchAmp = 0.05;
-    const leftRoll = clampScalar(-swayNorm * rollAmp + noise, -0.14, 0.14);
-    const rightRoll = clampScalar(swayNorm * rollAmp - noise * 0.8, -0.14, 0.14);
-    const leftPitch = clampScalar(-com.z * 0.5 + Math.sin(time * 2.2) * pitchAmp * 0.2, -0.12, 0.12);
-    const rightPitch = clampScalar(-com.z * 0.5 + Math.sin(time * 1.9 + 1) * pitchAmp * 0.2, -0.12, 0.12);
+    const span = this.legMetrics.footSpan || 0.18;
+    // Update support foot: favor COM x, bias by forward motion
+    const forwardBias = (this.inputs.velocityZ ?? 0) * 0.1;
+    if (com.x + forwardBias > span * 0.15) this.supportFoot = 'right';
+    else if (com.x + forwardBias < -span * 0.15) this.supportFoot = 'left';
+
+    // Update foot targets
+    this.updateFootTargets(com, comVel, time);
+
+    let touched = false;
+    const hipsPos = this.getBindPos(this.rig.hips).add(this.pelvisSpring.pos.clone().multiplyScalar(weight));
+    const hipYaw = 0;
     if (leftFoot) {
-      applyOffset(leftFoot, this.bindPose, quatFromEuler(leftPitch, baseYawL, leftRoll));
+      const solved = this.solveLegIK(
+        hipsPos,
+        this.feet.left.target,
+        this.legMetrics.left.upper,
+        this.legMetrics.left.lower,
+        1
+      );
+      applyOffset(leftFoot, this.bindPose, solved.foot);
+      if (this.rig.leftUpperLeg) applyOffset(this.rig.leftUpperLeg, this.bindPose, solved.upper);
+      if (this.rig.leftLowerLeg) applyOffset(this.rig.leftLowerLeg, this.bindPose, solved.lower);
+      touched = true;
     }
     if (rightFoot) {
-      applyOffset(rightFoot, this.bindPose, quatFromEuler(rightPitch, baseYawR, rightRoll));
+      const solved = this.solveLegIK(
+        hipsPos,
+        this.feet.right.target,
+        this.legMetrics.right.upper,
+        this.legMetrics.right.lower,
+        -1
+      );
+      applyOffset(rightFoot, this.bindPose, solved.foot);
+      if (this.rig.rightUpperLeg) applyOffset(this.rig.rightUpperLeg, this.bindPose, solved.upper);
+      if (this.rig.rightLowerLeg) applyOffset(this.rig.rightLowerLeg, this.bindPose, solved.lower);
+      touched = true;
     }
-    return true;
+    return touched;
   }
 
-  private applyArms(com: Vector3, comVel: Vector3, lowFreqNoise: number, delta: number): boolean {
+  private applyArms(com: Vector3, _comVel: Vector3, _lowFreqNoise: number, _delta: number): boolean {
     if (!this.bindPose) return false;
     let touched = false;
+    const swayX = clampScalar(com.x * 0.3, -0.1, 0.1);
+    const fwd = clampScalar(com.z * 0.3, -0.1, 0.1);
 
-    const leftDrive = new V3(-comVel.x * 0.6 + lowFreqNoise * 0.3, comVel.z * 0.25, -comVel.x * 0.4);
-    const rightDrive = new V3(comVel.x * 0.6 + lowFreqNoise * 0.3, comVel.z * 0.25, comVel.x * 0.4);
-    const lQuat = this.updateArmPendulum(this.leftArm, leftDrive, delta);
-    const rQuat = this.updateArmPendulum(this.rightArm, rightDrive, delta);
+    const leftTarget = this.armTargets.left.clone().add(new V3(swayX - 0.04, 0, fwd));
+    const rightTarget = this.armTargets.right.clone().add(new V3(swayX + 0.04, 0, fwd));
+
+    const lSolve = this.solveArmIK(
+      this.getBindPos(this.rig.leftUpperArm),
+      leftTarget,
+      this.armMetrics.left.upper,
+      this.armMetrics.left.lower,
+      1
+    );
+    const rSolve = this.solveArmIK(
+      this.getBindPos(this.rig.rightUpperArm),
+      rightTarget,
+      this.armMetrics.right.upper,
+      this.armMetrics.right.lower,
+      -1
+    );
 
     if (this.rig.leftUpperArm) {
-      applyOffset(this.rig.leftUpperArm, this.bindPose, lQuat);
+      applyOffset(this.rig.leftUpperArm, this.bindPose, lSolve.upper);
       touched = true;
     }
     if (this.rig.rightUpperArm) {
-      applyOffset(this.rig.rightUpperArm, this.bindPose, rQuat);
+      applyOffset(this.rig.rightUpperArm, this.bindPose, rSolve.upper);
       touched = true;
     }
 
-    const leftLower = this.sampleLowerArm(this.leftArm.angle);
-    const rightLower = this.sampleLowerArm(this.rightArm.angle);
     if (this.rig.leftLowerArm) {
-      applyOffset(this.rig.leftLowerArm, this.bindPose, leftLower);
+      applyOffset(this.rig.leftLowerArm, this.bindPose, lSolve.lower);
       touched = true;
     }
     if (this.rig.rightLowerArm) {
-      applyOffset(this.rig.rightLowerArm, this.bindPose, rightLower);
+      applyOffset(this.rig.rightLowerArm, this.bindPose, rSolve.lower);
       touched = true;
     }
 
-    const leftHand = this.sampleHand(this.leftArm.velocity, true);
-    const rightHand = this.sampleHand(this.rightArm.velocity, false);
     if (this.rig.leftHand) {
-      applyOffset(this.rig.leftHand, this.bindPose, leftHand);
+      applyOffset(this.rig.leftHand, this.bindPose, lSolve.hand);
       touched = true;
     }
     if (this.rig.rightHand) {
-      applyOffset(this.rig.rightHand, this.bindPose, rightHand);
+      applyOffset(this.rig.rightHand, this.bindPose, rSolve.hand);
+      touched = true;
+    }
+    return touched;
+  }
+
+  private applySpineAndClavicle(headYaw: number, headPitch: number, torsoLean: number, weight: number): boolean {
+    if (!this.bindPose) return false;
+    let touched = false;
+    if (this.rig.spine) {
+      const pitch = headPitch * 0.25 * weight + torsoLean * 0.5 * weight;
+      const yaw = headYaw * 0.15 * weight;
+      const roll = -torsoLean * 0.3 * weight;
+      applyOffset(this.rig.spine, this.bindPose, quatFromEuler(pitch, yaw, roll));
+      touched = true;
+    }
+    // Clavicle lift/roll follows arm rest pose to connect shoulders
+    const leftLift = clampScalar(-this.leftArm.rest.x - 1.2, 0, 0.4) * weight;
+    const rightLift = clampScalar(-this.rightArm.rest.x - 1.2, 0, 0.4) * weight;
+    if (this.rig.leftClavicle) {
+      applyOffset(this.rig.leftClavicle, this.bindPose, quatFromEuler(leftLift * 0.6, 0, leftLift * 0.4));
+      touched = true;
+    }
+    if (this.rig.rightClavicle) {
+      applyOffset(this.rig.rightClavicle, this.bindPose, quatFromEuler(rightLift * 0.6, 0, -rightLift * 0.4));
       touched = true;
     }
     return touched;
@@ -261,6 +434,258 @@ export class AnimationEngine {
     const yaw = this.handRest.yaw + (left ? 0.02 : -0.02);
     const roll = this.handRest.roll * (left ? -1 : 1) + rollFollow;
     return quatFromEuler(this.handRest.pitch, yaw, roll);
+  }
+
+  private applyLocomotion(_time: number, delta: number, weight: number): boolean {
+    if (!this.bindPose) return false;
+    let touched = false;
+    const dir = clampScalar(this.inputs.velocityZ ?? 0, -1, 1);
+    const speed = Math.abs(dir);
+    const stride = 0.9 * speed + 0.2;
+    this.gaitPhase = (this.gaitPhase + delta * (1.6 + speed * 1.4)) % (Math.PI * 2);
+    const phase = this.gaitPhase;
+    const lift = Math.sin(phase) * 0.25 * stride;
+    const oppose = (phase + Math.PI) % (Math.PI * 2);
+    const lift2 = Math.sin(oppose) * 0.25 * stride;
+
+    if (this.rig.hips) {
+      const offset = new V3(0, lift * 0.05, dir * 0.02 * weight);
+      applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, 0, 0), offset);
+      touched = true;
+    }
+    if (this.rig.leftUpperLeg) {
+      applyOffset(this.rig.leftUpperLeg, this.bindPose, quatFromEuler(lift, 0, 0));
+      touched = true;
+    }
+    if (this.rig.rightUpperLeg) {
+      applyOffset(this.rig.rightUpperLeg, this.bindPose, quatFromEuler(lift2, 0, 0));
+      touched = true;
+    }
+    if (this.rig.leftLowerLeg) {
+      applyOffset(this.rig.leftLowerLeg, this.bindPose, quatFromEuler(-Math.abs(lift) * 0.8 - 0.2, 0, 0));
+      touched = true;
+    }
+    if (this.rig.rightLowerLeg) {
+      applyOffset(this.rig.rightLowerLeg, this.bindPose, quatFromEuler(-Math.abs(lift2) * 0.8 - 0.2, 0, 0));
+      touched = true;
+    }
+    if (this.rig.leftFoot) {
+      applyOffset(this.rig.leftFoot, this.bindPose, quatFromEuler(-lift * 0.4, this.footBaseYaw, 0));
+      touched = true;
+    }
+    if (this.rig.rightFoot) {
+      applyOffset(this.rig.rightFoot, this.bindPose, quatFromEuler(-lift2 * 0.4, -this.footBaseYaw, 0));
+      touched = true;
+    }
+    const armSwing = Math.sin(phase + Math.PI) * 0.25 * dir;
+    const armSwingOpp = Math.sin(phase) * 0.25 * dir;
+    if (this.rig.leftUpperArm) {
+      applyOffset(this.rig.leftUpperArm, this.bindPose, quatFromEuler(-0.3 + armSwing, 0, 0));
+      touched = true;
+    }
+    if (this.rig.rightUpperArm) {
+      applyOffset(this.rig.rightUpperArm, this.bindPose, quatFromEuler(-0.3 + armSwingOpp, 0, 0));
+      touched = true;
+    }
+    return touched;
+  }
+
+  private applyEmote(_time: number, delta: number, weight: number): boolean {
+    if (!this.bindPose) return false;
+    let touched = false;
+    if (this.twirl.active) {
+      this.twirl.t += delta;
+      const alpha = clampScalar(this.twirl.t / this.twirl.duration, 0, 1);
+      const spin = Math.sin(alpha * Math.PI) * Math.PI * 2 * weight;
+      if (this.rig.hips) {
+        applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, spin, 0));
+        touched = true;
+      }
+      if (alpha >= 1) {
+        this.twirl.active = false;
+        this.setState(AvatarState.Idle, 0.25);
+      }
+    }
+    if (this.hipPop.active) {
+      this.hipPop.t += delta;
+      const alpha = clampScalar(this.hipPop.t / this.hipPop.duration, 0, 1);
+      const ease = alpha * alpha * (3 - 2 * alpha);
+      const tilt = 0.2 * ease * weight;
+      const shift = 0.04 * ease * weight;
+      if (this.rig.hips) {
+        applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, 0, tilt), new V3(shift, 0, 0));
+        touched = true;
+      }
+      if (this.rig.rightUpperArm) {
+        applyOffset(this.rig.rightUpperArm, this.bindPose, quatFromEuler(-0.8 + 0.2 * ease, -0.6, 0.5));
+        touched = true;
+      }
+      if (this.rig.rightLowerArm) {
+        applyOffset(this.rig.rightLowerArm, this.bindPose, quatFromEuler(-0.4, 0.2, 0.3));
+        touched = true;
+      }
+      if (this.rig.rightHand) {
+        applyOffset(this.rig.rightHand, this.bindPose, quatFromEuler(0.1, -0.1, 0.15));
+        touched = true;
+      }
+      if (alpha >= 1) {
+        this.hipPop.active = false;
+        this.setState(AvatarState.Idle, 0.25);
+      }
+    }
+    return touched;
+  }
+
+  private logRigInfo(): void {
+    const mapped = Object.entries(this.rig)
+      .map(([k, v]) => `${k}:${v?.name ?? 'none'}`)
+      .join(', ');
+    console.info('Rig mapped', mapped);
+  }
+
+  private initializeFeetTargets(): void {
+    const l = this.rig.leftFoot ? this.getBindPos(this.rig.leftFoot) : new V3(-this.legMetrics.footSpan * 0.5, 0, 0);
+    const r = this.rig.rightFoot ? this.getBindPos(this.rig.rightFoot) : new V3(this.legMetrics.footSpan * 0.5, 0, 0);
+    this.feet.left.target.copy(l);
+    this.feet.right.target.copy(r);
+    this.feet.left.state = 'plant';
+    this.feet.right.state = 'plant';
+    this.feet.left.t = 0;
+    this.feet.right.t = 0;
+  }
+
+  private updateFootTargets(com: Vector3, _comVel: Vector3, time: number): void {
+    const span = this.legMetrics.footSpan || 0.18;
+    const forward = clampScalar(this.inputs.velocityZ ?? 0, -1, 1);
+    const swingFoot = this.supportFoot === 'left' ? 'right' : 'left';
+    const plantFoot = this.supportFoot;
+    const plantOffsetX = clampScalar(com.x * 0.2, -span * 0.2, span * 0.2);
+    const plantOffsetZ = clampScalar(com.z * 0.2, -0.08, 0.08);
+    const plantTarget =
+      plantFoot === 'left'
+        ? this.getBindPos(this.rig.leftFoot).add(new V3(plantOffsetX, 0, plantOffsetZ))
+        : this.getBindPos(this.rig.rightFoot).add(new V3(plantOffsetX, 0, plantOffsetZ));
+    this.feet[plantFoot].target.lerp(plantTarget, 0.35);
+    this.feet[plantFoot].state = 'plant';
+
+    const swingBase =
+      swingFoot === 'left' ? this.getBindPos(this.rig.leftFoot) : this.getBindPos(this.rig.rightFoot);
+    const stepDir = forward * 0.08;
+    const lift = Math.sin(time * 6) * Math.max(0, Math.abs(forward) - 0.05) * 0.04;
+    const swingTarget = swingBase.clone().add(new V3(0, lift, stepDir));
+    this.feet[swingFoot].target.lerp(swingTarget, 0.4);
+    this.feet[swingFoot].state = Math.abs(forward) > 0.05 ? 'swing' : 'plant';
+  }
+
+  private solveLegIK(
+    hipPos: Vector3,
+    target: Vector3,
+    upperLen: number,
+    lowerLen: number,
+    poleDir: 1 | -1
+  ): { upper: Quaternion; lower: Quaternion; foot: Quaternion } {
+    const dist = clampScalar(target.distanceTo(hipPos), 0.15, upperLen + lowerLen - 1e-3);
+    const yaw = Math.atan2(target.x - hipPos.x, target.z - hipPos.z);
+    const pitchToTarget = -Math.atan2(target.y - hipPos.y, Math.abs(target.z - hipPos.z) + 1e-4);
+    const a = upperLen;
+    const b = lowerLen;
+    const c = dist;
+    const cosKnee = clampScalar((a * a + b * b - c * c) / (2 * a * b), -1, 1);
+    const knee = Math.PI - Math.acos(cosKnee);
+    const hipPitch = pitchToTarget - knee * 0.4;
+
+    const upper = quatFromEuler(hipPitch, yaw, poleDir * 0.05);
+    const lower = quatFromEuler(-knee, 0, 0);
+    const foot = quatFromEuler(-pitchToTarget + knee * 0.2, yaw, 0);
+    return { upper, lower, foot };
+  }
+
+  private solveArmIK(
+    shoulderPos: Vector3,
+    target: Vector3,
+    upperLen: number,
+    lowerLen: number,
+    poleDir: 1 | -1
+  ): { upper: Quaternion; lower: Quaternion; hand: Quaternion } {
+    const dist = clampScalar(target.distanceTo(shoulderPos), 0.08, upperLen + lowerLen - 1e-3);
+    const yaw = Math.atan2(target.x - shoulderPos.x, target.z - shoulderPos.z);
+    const pitchToTarget = -Math.atan2(target.y - shoulderPos.y, Math.abs(target.z - shoulderPos.z) + 1e-4);
+    const a = upperLen;
+    const b = lowerLen;
+    const c = dist;
+    const cosElbow = clampScalar((a * a + b * b - c * c) / (2 * a * b), -1, 1);
+    const elbow = Math.PI - Math.acos(cosElbow);
+    const shoulderPitch = pitchToTarget - elbow * 0.4;
+    const upper = quatFromEuler(shoulderPitch, yaw, poleDir * 0.15);
+    const lower = quatFromEuler(-elbow, 0, 0);
+    const hand = quatFromEuler(-pitchToTarget + elbow * 0.2, yaw, poleDir * 0.05);
+    return { upper, lower, hand };
+  }
+
+  private getBindPos(node?: Object3D | null): Vector3 {
+    if (!node || !this.bindPose) return new V3();
+    const entry = this.bindPose.get(node);
+    return entry ? entry.position.clone() : new V3();
+  }
+
+  private computeLegMetrics(): LegMetrics {
+    if (!this.bindPose) return this.legMetrics;
+    const getLen = (a?: Object3D, b?: Object3D): number => {
+      if (!a || !b) return 0.45;
+      const aPos = this.bindPose?.get(a)?.position;
+      const bPos = this.bindPose?.get(b)?.position;
+      if (!aPos || !bPos) return 0.45;
+      return Math.max(0.25, new V3().subVectors(bPos, aPos).length());
+    };
+    const footSpan = (() => {
+      const lFoot = this.rig.leftFoot ? this.bindPose?.get(this.rig.leftFoot)?.position : null;
+      const rFoot = this.rig.rightFoot ? this.bindPose?.get(this.rig.rightFoot)?.position : null;
+      if (lFoot && rFoot) {
+        return Math.max(0.12, Math.min(0.35, Math.abs(lFoot.x - rFoot.x)));
+      }
+      return this.legMetrics.footSpan;
+    })();
+    return {
+      left: {
+        upper: getLen(this.rig.hips, this.rig.leftUpperLeg),
+        lower: getLen(this.rig.leftUpperLeg, this.rig.leftLowerLeg)
+      },
+      right: {
+        upper: getLen(this.rig.hips, this.rig.rightUpperLeg),
+        lower: getLen(this.rig.rightUpperLeg, this.rig.rightLowerLeg)
+      },
+      footSpan
+    };
+  }
+
+  private computeArmMetrics(): ArmMetrics {
+    if (!this.bindPose) return this.armMetrics;
+    const getLen = (a?: Object3D, b?: Object3D): number => {
+      if (!a || !b) return 0.35;
+      const aPos = this.bindPose?.get(a)?.position;
+      const bPos = this.bindPose?.get(b)?.position;
+      if (!aPos || !bPos) return 0.35;
+      return Math.max(0.18, new V3().subVectors(bPos, aPos).length());
+    };
+    return {
+      left: {
+        upper: getLen(this.rig.leftClavicle ?? this.rig.spine, this.rig.leftUpperArm),
+        lower: getLen(this.rig.leftUpperArm, this.rig.leftLowerArm)
+      },
+      right: {
+        upper: getLen(this.rig.rightClavicle ?? this.rig.spine, this.rig.rightUpperArm),
+        lower: getLen(this.rig.rightUpperArm, this.rig.rightLowerArm)
+      }
+    };
+  }
+
+  private computeArmTargets(): { left: Vector3; right: Vector3 } {
+    const left = this.rig.leftHand ? this.getBindPos(this.rig.leftHand) : new V3(-0.08, 0, -0.05);
+    const right = this.rig.rightHand ? this.getBindPos(this.rig.rightHand) : new V3(0.08, 0, -0.05);
+    return {
+      left: left.add(new V3(0, -0.02, 0.02)),
+      right: right.add(new V3(0, -0.02, 0.02))
+    };
   }
 
   private applyClip(delta: number): boolean {

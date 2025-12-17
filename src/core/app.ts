@@ -141,6 +141,16 @@ export class App {
       const presence = this.tracker.getPresence();
       const affect = this.tracker.getAffect();
       const motion = this.motion ? this.motion.update(timestamp) : null;
+      if (this.animator && motion) {
+        this.animator.setInputs({
+          headYaw: degToRad(motion.headTurnDeg),
+          headPitch: degToRad(motion.headTiltDeg),
+          torsoLean: degToRad(motion.torsoLeanDeg) * 0.6,
+          motionEnergy: motion.motionEnergy,
+          visibilityOk: motion.visibilityOk,
+          velocityZ: motion.velocityZ
+        });
+      }
       this.phraseBuilder.updateContext(timestamp, {
         handsPresent: presence.handsPresent,
         affect,
@@ -307,4 +317,8 @@ export class App {
     };
     console.debug('payload', payload);
   }
+}
+
+function degToRad(deg: number): number {
+  return (deg * Math.PI) / 180;
 }
