@@ -15,13 +15,17 @@ interface IdleConfig {
   bobFrequency: number;
   breathScale: number;
   breathFrequency: number;
+  swayAmplitude: number;
+  swayFrequency: number;
 }
 
 const DEFAULT_IDLE: IdleConfig = {
   bobAmplitude: 0.01,
   bobFrequency: 0.5,
   breathScale: 0.008,
-  breathFrequency: 0.35
+  breathFrequency: 0.35,
+  swayAmplitude: 0.04,
+  swayFrequency: 0.2
 };
 
 export class AnimationEngine {
@@ -33,12 +37,17 @@ export class AnimationEngine {
   private clip: PoseClip = idleRelaxed;
   private clipTime = 0;
   private bindPose: BindPose | null = null;
+  private hipOffsetY = 0;
+  private hipSpringVel = 0;
+  private noisePhase = Math.random() * Math.PI * 2;
 
   bindRig(model: Object3D): void {
     this.rig = mapRig(model);
     this.bindPose = captureBindPose(model);
     this.upperMask = rigMask(this.rig, 'upper');
     this.lowerMask = rigMask(this.rig, 'lower');
+    this.hipOffsetY = 0;
+    this.hipSpringVel = 0;
     const missing = Object.keys(this.rig).length < 6;
     if (missing) {
       const needed = ['hips', 'spine', 'chest', 'leftUpperArm', 'rightUpperArm', 'head'];
@@ -60,6 +69,8 @@ export class AnimationEngine {
     this.bindPose = captureBindPoseFromBones(bones);
     this.upperMask = rigMask(this.rig, 'upper');
     this.lowerMask = rigMask(this.rig, 'lower');
+    this.hipOffsetY = 0;
+    this.hipSpringVel = 0;
     console.info(
       'Rig mapped (bones)',
       Object.entries(this.rig)
@@ -75,29 +86,62 @@ export class AnimationEngine {
   update(delta: number, elapsed: number): boolean {
     let touched = false;
     if (this.state === AvatarState.Idle) {
-      touched = this.applyIdle(elapsed);
+      touched = this.applyIdle(elapsed, delta);
       touched = this.applyClip(delta) || touched;
     }
     return touched;
   }
 
-  private applyIdle(time: number): boolean {
+  private applyIdle(time: number, delta: number): boolean {
     if (!this.bindPose) return false;
     let touched = false;
-    const { bobAmplitude, bobFrequency, breathScale, breathFrequency } = this.idle;
+    const { bobAmplitude, bobFrequency, breathScale, breathFrequency, swayAmplitude, swayFrequency } = this.idle;
     const bob = Math.sin(time * Math.PI * 2 * bobFrequency) * bobAmplitude;
+    const sway = Math.sin(time * Math.PI * 2 * swayFrequency) * swayAmplitude;
+    const foreAft = Math.sin(time * Math.PI * 2 * (swayFrequency * 0.5) + Math.PI / 3) * (swayAmplitude * 0.35);
+    const lowFreqNoise =
+      Math.sin(time * 0.7 + this.noisePhase) * 0.004 + Math.sin(time * 1.13 + this.noisePhase * 1.3) * 0.003;
+
+    const targetHipY = bob;
+    const k = 55;
+    const damping = 10;
+    const accel = k * (targetHipY - this.hipOffsetY) - damping * this.hipSpringVel;
+    this.hipSpringVel += accel * delta;
+    this.hipOffsetY += this.hipSpringVel * delta;
+
     if (this.rig.hips) {
-      applyOffset(this.rig.hips, this.bindPose, undefined, new V3(0, bob, 0));
+      const roll = -sway * 0.4;
+      const yaw = lowFreqNoise * 0.6;
+      applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, yaw, roll), new V3(sway, this.hipOffsetY, foreAft));
       touched = true;
     }
     if (this.rig.chest) {
-      const scale = 1 + Math.sin(time * Math.PI * 2 * breathFrequency) * breathScale;
-      applyOffset(this.rig.chest, this.bindPose, undefined, undefined, new V3(scale, scale, scale));
+      const breath = Math.sin(time * Math.PI * 2 * breathFrequency) * breathScale;
+      const scale = 1 + breath;
+      const tilt = sway * 0.15 + lowFreqNoise * 0.2;
+      applyOffset(
+        this.rig.chest,
+        this.bindPose,
+        quatFromEuler(breath * 0.4 - 0.05, lowFreqNoise * 0.5, -tilt),
+        undefined,
+        new V3(scale, scale, scale)
+      );
       touched = true;
     }
     if (this.rig.head) {
-      const nod = Math.sin(time * 0.6) * 0.02;
-      applyOffset(this.rig.head, this.bindPose, quatFromEuler(nod, 0, 0));
+      const nod = Math.sin(time * 0.6) * 0.08 + Math.sin(time * 0.18) * 0.05;
+      const tilt = -sway * 0.3 + lowFreqNoise * 0.4;
+      applyOffset(this.rig.head, this.bindPose, quatFromEuler(nod, lowFreqNoise * 0.25, tilt));
+      touched = true;
+    }
+    if (this.rig.leftUpperLeg) {
+      const bend = -Math.abs(sway) * 0.25;
+      applyOffset(this.rig.leftUpperLeg, this.bindPose, quatFromEuler(bend, 0, 0));
+      touched = true;
+    }
+    if (this.rig.rightUpperLeg) {
+      const bend = -Math.abs(sway) * 0.25;
+      applyOffset(this.rig.rightUpperLeg, this.bindPose, quatFromEuler(bend, 0, 0));
       touched = true;
     }
     return touched;
