@@ -38,6 +38,7 @@ export class ThreeAvatarRenderer {
   private updateFn?: (delta: number, elapsed: number) => boolean;
   private elapsed = 0;
   private modelRoot: Object3D | null = null;
+  private grounded = false;
 
   constructor(private canvas: HTMLCanvasElement, options: AvatarOptions = {}) {
     this.dprCap = options.maxDevicePixelRatio ?? 1.75;
@@ -81,6 +82,7 @@ export class ThreeAvatarRenderer {
       this.addGround();
       this.scene.add(glb.scene);
       this.modelRoot = glb.scene;
+      this.groundModel();
       this.frameCamera(glb.scene);
       this.setStatus('ready', onStatus);
       this.requestRender();
@@ -186,5 +188,15 @@ export class ThreeAvatarRenderer {
 
   getModelRoot(): Object3D | null {
     return this.modelRoot;
+  }
+
+  private groundModel(): void {
+    if (!this.modelRoot || this.grounded) return;
+    const bounds = new Box3().setFromObject(this.modelRoot);
+    const min = bounds.min;
+    const lift = -min.y + 0.02;
+    this.modelRoot.position.y += lift;
+    this.modelRoot.rotation.y = 0;
+    this.grounded = true;
   }
 }

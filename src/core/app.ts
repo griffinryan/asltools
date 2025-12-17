@@ -250,7 +250,7 @@ export class App {
       .then(() => {
         if (this.animator && this.avatarRenderer) {
           const root = this.avatarRenderer.getModelRoot();
-          if (root) this.animator.bind(root);
+          if (root) this.animator.bindRig(root);
         }
       })
       .catch((err: unknown) => {
