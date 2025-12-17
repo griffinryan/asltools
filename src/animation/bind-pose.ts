@@ -15,6 +15,18 @@ export function captureBindPose(root: Object3D): BindPose {
   return map;
 }
 
+export function captureBindPoseFromBones(bones: Object3D[]): BindPose {
+  const map: BindPose = new Map();
+  bones.forEach((node) => {
+    map.set(node, {
+      rotation: new Q().copy(node.quaternion),
+      position: new V3().copy(node.position),
+      scale: new V3().copy(node.scale)
+    });
+  });
+  return map;
+}
+
 export function applyOffset(
   node: Object3D,
   bind: BindPose,

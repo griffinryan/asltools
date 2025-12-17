@@ -14,6 +14,7 @@ import {
 import type { Object3D } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { SkinnedMesh } from 'three';
 
 export type AvatarStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -39,6 +40,7 @@ export class ThreeAvatarRenderer {
   private elapsed = 0;
   private modelRoot: Object3D | null = null;
   private grounded = false;
+  private skeletonBones: Object3D[] = [];
 
   constructor(private canvas: HTMLCanvasElement, options: AvatarOptions = {}) {
     this.dprCap = options.maxDevicePixelRatio ?? 1.75;
@@ -82,6 +84,7 @@ export class ThreeAvatarRenderer {
       this.addGround();
       this.scene.add(glb.scene);
       this.modelRoot = glb.scene;
+      this.captureSkeletonBones(glb.scene);
       this.groundModel();
       this.frameCamera(glb.scene);
       this.setStatus('ready', onStatus);
@@ -190,6 +193,10 @@ export class ThreeAvatarRenderer {
     return this.modelRoot;
   }
 
+  getSkeletonBones(): Object3D[] {
+    return this.skeletonBones;
+  }
+
   private groundModel(): void {
     if (!this.modelRoot || this.grounded) return;
     const bounds = new Box3().setFromObject(this.modelRoot);
@@ -198,5 +205,15 @@ export class ThreeAvatarRenderer {
     this.modelRoot.position.y += lift;
     this.modelRoot.rotation.y = 0;
     this.grounded = true;
+  }
+
+  private captureSkeletonBones(root: Object3D): void {
+    this.skeletonBones = [];
+    root.traverse((node) => {
+      const skinned = node as SkinnedMesh;
+      if ((skinned as any).isSkinnedMesh && skinned.skeleton) {
+        this.skeletonBones.push(...skinned.skeleton.bones);
+      }
+    });
   }
 }

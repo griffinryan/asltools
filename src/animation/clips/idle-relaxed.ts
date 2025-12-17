@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from 'three';
+import { Euler, Quaternion } from 'three';
 import type { PoseClip } from '../rig';
 
 // Simple hand-authored idle: arms relax from T, slight sway, small foot shift.
@@ -78,6 +78,6 @@ export const idleRelaxed: PoseClip = {
 
 function quatFromEuler(x: number, y: number, z: number): Quaternion {
   const q = new Quaternion();
-  q.setFromEuler({ x, y, z, order: 'XYZ' } as any);
+  q.setFromEuler(new Euler(x, y, z));
   return q;
 }

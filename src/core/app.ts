@@ -249,8 +249,13 @@ export class App {
       })
       .then(() => {
         if (this.animator && this.avatarRenderer) {
-          const root = this.avatarRenderer.getModelRoot();
-          if (root) this.animator.bindRig(root);
+          const bones = this.avatarRenderer.getSkeletonBones();
+          if (bones.length) {
+            this.animator.bindRigFromBones(bones);
+          } else {
+            const root = this.avatarRenderer.getModelRoot();
+            if (root) this.animator.bindRig(root);
+          }
         }
       })
       .catch((err: unknown) => {

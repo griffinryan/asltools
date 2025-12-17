@@ -1,8 +1,8 @@
 import type { Object3D, Quaternion, Vector3 } from 'three';
 import { Euler, Quaternion as Q, Vector3 as V3 } from 'three';
 import { idleRelaxed } from './clips/idle-relaxed';
-import { captureBindPose, applyOffset, type BindPose } from './bind-pose';
-import { mapRig, rigMask, type PoseClip, type PoseTrack, type RigMap } from './rig';
+import { captureBindPose, captureBindPoseFromBones, applyOffset, type BindPose } from './bind-pose';
+import { mapRig, mapRigFromBones, rigMask, type PoseClip, type PoseTrack, type RigMap } from './rig';
 
 export enum AvatarState {
   Idle = 'idle',
@@ -47,6 +47,25 @@ export class AnimationEngine {
         console.warn('Rig mapping missing bones', absent);
       }
     }
+    console.info(
+      'Rig mapped',
+      Object.entries(this.rig)
+        .map(([k, v]) => `${k}:${v?.name ?? 'none'}`)
+        .join(', ')
+    );
+  }
+
+  bindRigFromBones(bones: Object3D[]): void {
+    this.rig = mapRigFromBones(bones);
+    this.bindPose = captureBindPoseFromBones(bones);
+    this.upperMask = rigMask(this.rig, 'upper');
+    this.lowerMask = rigMask(this.rig, 'lower');
+    console.info(
+      'Rig mapped (bones)',
+      Object.entries(this.rig)
+        .map(([k, v]) => `${k}:${v?.name ?? 'none'}`)
+        .join(', ')
+    );
   }
 
   setState(next: AvatarState): void {

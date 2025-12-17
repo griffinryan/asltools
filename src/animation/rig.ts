@@ -88,6 +88,27 @@ export function mapRig(root: Object3D): RigMap {
   return rig;
 }
 
+export function mapRigFromBones(bones: Object3D[]): RigMap {
+  const rig: RigMap = {};
+  bones.forEach((node) => {
+    const name = normalize(node.name || '');
+    const direct = KNOWN_NAME_MAP[name];
+    if (direct && !rig[direct]) {
+      rig[direct] = node;
+      return;
+    }
+    (Object.keys(ALIASES) as RigKey[]).forEach((key) => {
+      if (rig[key]) return;
+      const aliases = ALIASES[key];
+      if (aliases.some((a) => name.includes(a))) {
+        rig[key] = node;
+      }
+    });
+  });
+  if (!rig.root && bones[0]) rig.root = bones[0];
+  return rig;
+}
+
 function normalize(str: string): string {
   return str.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 }
