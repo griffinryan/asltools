@@ -98,25 +98,25 @@ export class ConvaiSession {
   }
 
   private async getSignedUrl(): Promise<string> {
-    const res = await fetch(
-      `${this.baseUrl}/v1/convai/conversation/get-signed-url?agent_id=${this.agentId}`,
-      {
-        method: 'GET',
-        headers: {
-          'xi-api-key': this.apiKey as string,
-          Accept: 'application/json'
-        }
+    const requestUrl = `${this.baseUrl}/v1/convai/conversation/get-signed-url?agent_id=${this.agentId}`;
+    const res = await fetch(requestUrl, {
+      method: 'GET',
+      headers: {
+        'xi-api-key': this.apiKey as string,
+        Accept: 'application/json'
       }
-    );
+    });
     if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      console.error('convai signed URL fetch failed', res.status, res.statusText, body.slice(0, 200));
       throw new Error(`convai signed URL failed: ${res.status} ${res.statusText}`);
     }
     const json = await res.json();
-    const url = json?.signed_url || json?.signedUrl || json?.url;
-    if (typeof url !== 'string') {
+    const signedUrl = json?.signed_url || json?.signedUrl || json?.url;
+    if (typeof signedUrl !== 'string') {
       throw new Error('convai signed URL missing in response');
     }
-    return url;
+    return signedUrl;
   }
 
   private async openWebSocket(url: string): Promise<void> {
@@ -134,7 +134,10 @@ export class ConvaiSession {
         this.onStatus?.('error');
         if (!this.closing) reject(new Error('convai websocket error'));
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
+        if (ev.code || ev.reason) {
+          console.warn('convai ws closed', { code: ev.code, reason: ev.reason });
+        }
         this.ws = null;
         if (!this.closing) {
           this.onStatus?.('error');
@@ -191,7 +194,10 @@ export class ConvaiSession {
     const now = performance.now();
     const audio = encodePcmToBase64(frame);
     try {
-      this.ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio }));
+      // Send both audio and audio_base64 for compatibility with newer schemas.
+      this.ws.send(
+        JSON.stringify({ type: 'input_audio_buffer.append', audio, audio_base64: audio })
+      );
       this.bufferedMs += (frame.length / this.sampleRate) * 1000;
       if (now - this.lastCommit > 320 || this.bufferedMs > 640) {
         this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
@@ -225,7 +231,14 @@ export class ConvaiSession {
       return;
     }
     const type = json.type || json.event || json.message_type;
+    if (type) {
+      console.debug('convai message type', type);
+    }
     switch (type) {
+      case 'conversation_initiation_metadata':
+      case 'conversation_initiation_metadata_event':
+        // Session metadata; no UI action needed but avoid spurious logs.
+        break;
       case 'transcript':
       case 'transcription':
       case 'asr':
@@ -252,6 +265,25 @@ export class ConvaiSession {
           prosody: sanitizeProsody(json.prosody)
         });
         break;
+      case 'conversation_response':
+      case 'agent_response_chunk':
+        if (json.text || json.reply) {
+          this.onReply?.({
+            text: json.text ?? json.reply ?? '',
+            emotion: sanitizeEmotion(json.emotion),
+            prosody: sanitizeProsody(json.prosody)
+          });
+        }
+        if (json.audio_base64 || json.output_audio || json.output_audio_base64) {
+          const base64 = (json.audio_base64 ?? json.output_audio ?? json.output_audio_base64) as
+            | string
+            | undefined;
+          if (base64) {
+            const pcm = decodeBase64ToPcm(base64);
+            if (pcm) this.onAudio?.(pcm);
+          }
+        }
+        break;
       case 'ping':
         this.safeSend(JSON.stringify({ type: 'pong' }));
         break;
@@ -272,8 +304,8 @@ export class ConvaiSession {
             emotion: sanitizeEmotion(json.emotion),
             prosody: sanitizeProsody(json.prosody)
           });
-        } else if (json.audio_base64 || json.audio) {
-          const base64 = (json.audio_base64 ?? json.audio) as string;
+        } else if (json.audio_base64 || json.audio || json.output_audio || json.output_audio_base64) {
+          const base64 = (json.audio_base64 ?? json.output_audio_base64 ?? json.output_audio ?? json.audio) as string;
           const pcm = decodeBase64ToPcm(base64);
           if (pcm) this.onAudio?.(pcm);
         } else {
