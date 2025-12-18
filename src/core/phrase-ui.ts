@@ -15,6 +15,17 @@ export interface UIExtras {
     motionEnergy: number;
     visibilityOk: boolean;
   } | null;
+  llm?: {
+    pending?: boolean;
+    reply?: string;
+    emotion?: string;
+    valence?: number;
+    arousal?: number;
+    speakingRate?: number;
+    tempo?: number;
+    gestures?: Array<{ type: string; hand?: string; intensity?: number; durationMs?: number }>;
+    safety?: { blocked: boolean; reason?: string; fallbackText?: string };
+  };
 }
 
 export class PhraseUI {
@@ -31,6 +42,9 @@ export class PhraseUI {
   private modeEl: HTMLElement | null;
   private transcriptEl: HTMLElement | null;
   private motionEl: HTMLElement | null;
+  private llmReplyEl: HTMLElement | null;
+  private llmMetaEl: HTMLElement | null;
+  private llmCuesEl: HTMLElement | null;
 
   constructor() {
     this.glossList = document.getElementById('glossList');
@@ -46,6 +60,9 @@ export class PhraseUI {
     this.modeEl = document.getElementById('modeBadge');
     this.transcriptEl = document.getElementById('transcriptPreview');
     this.motionEl = document.getElementById('motionPanel');
+    this.llmReplyEl = document.getElementById('llmReply');
+    this.llmMetaEl = document.getElementById('llmMeta');
+    this.llmCuesEl = document.getElementById('llmCues');
   }
 
   render(
@@ -62,6 +79,7 @@ export class PhraseUI {
     this.renderMic(extras);
     this.renderTranscript(extras);
     this.renderMotion(extras);
+    this.renderLLM(extras);
     if (this.latencyEl && typeof latencyMs === 'number') {
       this.latencyEl.textContent = `${latencyMs.toFixed(1)} ms`;
     }
@@ -250,5 +268,51 @@ export class PhraseUI {
       <div>Motion energy: ${Math.round(m.motionEnergy * 100)}%</div>
       <div>Visibility: ${vis}</div>
     `;
+  }
+
+  private renderLLM(extras?: UIExtras): void {
+    if (!this.llmReplyEl || !this.llmMetaEl || !this.llmCuesEl) return;
+    const llm = extras?.llm;
+    if (!llm) {
+      this.llmReplyEl.textContent = 'LLM not configured.';
+      this.llmMetaEl.textContent = '';
+      this.llmCuesEl.textContent = 'No cues yet.';
+      return;
+    }
+    const baseReply = llm.reply || 'No reply yet.';
+    this.llmReplyEl.textContent = llm.pending ? `${baseReply} (pending…)` : baseReply;
+
+    const emotion =
+      llm.emotion === undefined
+        ? 'Emotion: n/a'
+        : `Emotion: ${llm.emotion}${llm.valence !== undefined ? ` v${llm.valence.toFixed(2)}` : ''}${
+            llm.arousal !== undefined ? ` a${llm.arousal.toFixed(2)}` : ''
+          }`;
+    const prosody =
+      llm.speakingRate === undefined
+        ? 'Rate: n/a'
+        : `Rate: ${llm.speakingRate.toFixed(2)}x`;
+    const tempo =
+      llm.tempo === undefined ? 'Tempo: n/a' : `Tempo: ${(llm.tempo * 100).toFixed(0)}%`;
+    const safety = llm.safety?.blocked
+      ? `Safety: blocked (${llm.safety.reason ?? 'unspecified'})`
+      : 'Safety: clear';
+    this.llmMetaEl.textContent = [emotion, prosody, tempo, safety].join(' • ');
+
+    if (!llm.gestures || llm.gestures.length === 0) {
+      this.llmCuesEl.textContent = 'No gesture cues yet.';
+    } else {
+      const list = llm.gestures
+        .slice(0, 6)
+        .map((g) => {
+          const parts = [g.type];
+          if (g.hand) parts.push(g.hand);
+          if (typeof g.intensity === 'number') parts.push(`i${Math.round(g.intensity * 100)}%`);
+          if (typeof g.durationMs === 'number') parts.push(`${Math.round(g.durationMs)}ms`);
+          return parts.join(' • ');
+        })
+        .join(' | ');
+      this.llmCuesEl.textContent = list;
+    }
   }
 }

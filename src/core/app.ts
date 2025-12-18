@@ -12,6 +12,8 @@ import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
 import { SpeechCapture, type TranscriptUpdate } from './speech';
 import { MotionEstimator } from './motion';
+import { ConversationLoop } from './conversation/conversation-loop';
+import type { ConversationObservation, ConversationResult } from './conversation/types';
 
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
@@ -39,6 +41,11 @@ export class App {
   private motion: MotionEstimator | null = null;
   private lastPayloadLog = 0;
   private animator: AnimationEngine | null = null;
+  private conversation: ConversationLoop | null = null;
+  private lastConversation: ConversationResult | null = null;
+  private lastSnapshot: ReturnType<PhraseBuilder['snapshot']> | null = null;
+  private lastMotion: ReturnType<MotionEstimator['update']> | null = null;
+  private llmPending = false;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -74,6 +81,7 @@ export class App {
     this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
     this.setupSpeech();
+    this.setupConversation();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
 
@@ -157,6 +165,10 @@ export class App {
         audioBias: this.buildAudioBias()
       });
       const snapshot = this.phraseBuilder.snapshot(timestamp);
+      this.lastSnapshot = snapshot;
+      if (motion) {
+        this.lastMotion = motion;
+      }
       this.maybeUpdateContext(snapshot);
       this.phraseUI.render(
         snapshot,
@@ -166,7 +178,20 @@ export class App {
           transcript: this.transcript,
           micStatus: this.micStatus,
           mode: presence.handsPresent ? 'asl+audio' : 'audio-only',
-          motion
+          motion,
+          llm: this.lastConversation
+            ? {
+                pending: this.llmPending,
+                reply: this.lastConversation.response.reply,
+                emotion: this.lastConversation.response.emotion?.primary,
+                valence: this.lastConversation.response.emotion?.valence,
+                arousal: this.lastConversation.response.emotion?.arousal,
+                speakingRate: this.lastConversation.response.prosody?.speakingRate,
+                tempo: this.lastConversation.response.animation?.tempo,
+                gestures: this.lastConversation.response.animation?.gestures ?? [],
+                safety: this.lastConversation.response.safety
+              }
+            : { pending: this.llmPending }
         }
       );
       this.maybeLogPayload(timestamp, snapshot, presence, affect ?? undefined, motion ?? undefined);
@@ -238,8 +263,99 @@ export class App {
       },
       onTranscript: (update) => {
         this.transcript = update;
+        if (update.isFinal) {
+          void this.handleFinalTranscript(update);
+        }
       }
     });
+  }
+
+  private setupConversation(): void {
+    this.conversation = new ConversationLoop({
+      endpoint: import.meta.env.VITE_LLM_ENDPOINT,
+      apiKey: import.meta.env.VITE_LLM_API_KEY,
+      model: import.meta.env.VITE_LLM_MODEL,
+      temperature: 0.35
+    });
+  }
+
+  private async handleFinalTranscript(update: TranscriptUpdate): Promise<void> {
+    if (!this.conversation) return;
+    const presence = this.tracker?.getPresence();
+    const snapshot = this.lastSnapshot;
+    const motion = this.lastMotion;
+    const affect = snapshot?.affect ?? this.tracker?.getAffect() ?? null;
+    const mode: ConversationObservation['mode'] = presence?.handsPresent ? 'asl+audio' : 'audio-only';
+
+    const observation: ConversationObservation = {
+      transcript: update.text,
+      asrConfidence: update.confidence ?? 0.5,
+      isFinal: update.isFinal,
+      affect: this.mapAffect(affect),
+      motion: motion
+        ? {
+            headTiltDeg: motion.headTiltDeg,
+            headTurnDeg: motion.headTurnDeg,
+            torsoLeanDeg: motion.torsoLeanDeg,
+            motionEnergy: motion.motionEnergy,
+            visibilityOk: motion.visibilityOk
+          }
+        : null,
+      mode,
+      guardrailMuted: snapshot?.guardrail.muted,
+      guardrailReasons: snapshot?.guardrail.reasons ?? [],
+      latencyBudgetMs: 9000,
+      contextWindow: this.conversation.getHistory()
+    };
+
+    this.llmPending = true;
+    try {
+      const result = await this.conversation.generate(observation);
+      this.lastConversation = result;
+      this.applyLLMCues(result);
+    } catch (err) {
+      console.error('Conversation loop failed', err);
+    } finally {
+      this.llmPending = false;
+    }
+  }
+
+  private mapAffect(
+    affect: ReturnType<NonNullable<App['tracker']>['getAffect']> | null
+  ): ConversationObservation['affect'] | null {
+    if (!affect) return null;
+    const bucket = affect.bucket?.toLowerCase?.() ?? 'neutral';
+    const valenceMap: Record<string, number> = {
+      happy: 0.6,
+      excited: 0.7,
+      neutral: 0,
+      sad: -0.5,
+      angry: -0.7,
+      calm: 0.1
+    };
+    const arousalMap: Record<string, number> = {
+      happy: 0.6,
+      excited: 0.75,
+      neutral: 0.25,
+      sad: 0.2,
+      angry: 0.7,
+      calm: 0.2
+    };
+    return {
+      bucket,
+      confidence: affect.confidence,
+      valence: valenceMap[bucket] ?? 0,
+      arousal: arousalMap[bucket] ?? 0.25
+    };
+  }
+
+  private applyLLMCues(result: ConversationResult): void {
+    if (!this.animator) return;
+    const tempo = result.response.animation?.tempo;
+    if (typeof tempo === 'number') {
+      const clamped = Math.max(0, Math.min(1, tempo));
+      this.animator.setInputs({ motionEnergy: clamped });
+    }
   }
 
   private setupAvatar(): void {
@@ -313,7 +429,11 @@ export class App {
         glosses: snapshot.topGlosses.slice(0, 3)
       },
       transcript: this.transcript ?? null,
-      safety: snapshot.guardrail
+      safety: snapshot.guardrail,
+      llm: {
+        pending: this.llmPending,
+        response: this.lastConversation?.response ?? null
+      }
     };
     console.debug('payload', payload);
   }

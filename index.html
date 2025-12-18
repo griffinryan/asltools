@@ -313,6 +313,29 @@
         font-size: 12px;
         opacity: 0.9;
       }
+      #llmReply {
+        padding: 10px;
+        border: 1px solid rgba(255,255,255,0.06);
+        border-radius: 8px;
+        background: rgba(120,180,255,0.06);
+        font-size: 13px;
+        line-height: 1.4;
+        min-height: 32px;
+      }
+      #llmMeta {
+        margin-top: 6px;
+        font-size: 12px;
+        opacity: 0.82;
+      }
+      #llmCues {
+        margin-top: 6px;
+        font-size: 12px;
+        opacity: 0.9;
+        padding: 8px;
+        border: 1px dashed rgba(255,255,255,0.12);
+        border-radius: 8px;
+        background: rgba(255,255,255,0.02);
+      }
     </style>
   </head>
   <body>
@@ -389,18 +412,24 @@
                 <span id="guardrailBadge" class="badge">Guardrail: clear</span>
               </div>
               <div style="margin-bottom:8px;">
-                <div style="font-weight:600; margin-bottom:4px;">Transcript</div>
-                <div id="transcriptPreview">No transcript yet.</div>
-              </div>
-              <div style="margin-bottom:8px;">
-                <div style="font-weight:600; margin-bottom:4px;">Affect & motion</div>
-                <div id="motionPanel">No pose data yet.</div>
-              </div>
-              <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
-              <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>
-              <div id="phraseList"></div>
-              <div id="guardrailLog" class="rationale"></div>
+              <div style="font-weight:600; margin-bottom:4px;">Transcript</div>
+              <div id="transcriptPreview">No transcript yet.</div>
             </div>
+            <div style="margin-bottom:8px;">
+              <div style="font-weight:600; margin-bottom:4px;">Affect & motion</div>
+              <div id="motionPanel">No pose data yet.</div>
+            </div>
+            <div style="margin-bottom:8px;">
+              <div style="font-weight:600; margin-bottom:4px;">LLM response + cues</div>
+              <div id="llmReply">Not requested yet.</div>
+              <div id="llmMeta"></div>
+              <div id="llmCues">No cues yet.</div>
+            </div>
+            <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
+            <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>
+            <div id="phraseList"></div>
+            <div id="guardrailLog" class="rationale"></div>
+          </div>
           </div>
         </section>
       </section>
