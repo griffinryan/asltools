@@ -1,4 +1,5 @@
 import { MicStream } from '../audio/mic-stream';
+import type { AnimationPlan } from './types';
 
 export interface ConvaiSessionOptions {
   agentId: string;
@@ -7,7 +8,12 @@ export interface ConvaiSessionOptions {
   sampleRate?: number;
   onStatus?: (state: ConvaiStatus) => void;
   onTranscript?: (update: { text: string; isFinal: boolean; confidence?: number }) => void;
-  onReply?: (payload: { text: string; emotion?: EmotionPayload; prosody?: ProsodyPayload }) => void;
+  onReply?: (payload: {
+    text: string;
+    emotion?: EmotionPayload;
+    prosody?: ProsodyPayload;
+    animation?: AnimationPlan;
+  }) => void;
   onAudio?: (pcm: Int16Array) => void;
 }
 

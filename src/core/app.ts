@@ -5,6 +5,7 @@ import { TasksTracker } from '../tracking/mediapipe-tasks-tracker';
 import type { Tracker } from '../tracking/tracker';
 import type { ThreeAvatarRenderer, AvatarStatus } from '../rendering/avatar-three';
 import { AnimationEngine } from '../animation/engine';
+import { AnimationDirector } from '../animation/director';
 import { sampleVocabulary } from '../vocab/sample';
 import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
@@ -14,6 +15,7 @@ import type { TranscriptUpdate } from './speech';
 import { MotionEstimator } from './motion';
 import { ConvaiSession, type ConvaiStatus } from './conversation/convai-session';
 import type { EmotionPayload, ProsodyPayload } from './conversation/convai-session';
+import type { AnimationPlan } from './conversation/types';
 import { PcmPlayer } from './audio/pcm-player';
 
 const MODEL_URL = '/models/how2sign.onnx';
@@ -41,12 +43,14 @@ export class App {
   private motion: MotionEstimator | null = null;
   private lastPayloadLog = 0;
   private animator: AnimationEngine | null = null;
+  private animationDirector: AnimationDirector | null = null;
   private lastConversation:
     | {
         response: {
           reply: string;
           emotion?: EmotionPayload;
           prosody?: ProsodyPayload;
+          animation?: AnimationPlan;
           safety?: { blocked: boolean; reason?: string };
         };
         latencyMs: number;
@@ -171,15 +175,8 @@ export class App {
       const presence = this.tracker.getPresence();
       const affect = this.tracker.getAffect();
       const motion = this.motion ? this.motion.update(timestamp) : null;
-      if (this.animator && motion) {
-        this.animator.setInputs({
-          headYaw: degToRad(motion.headTurnDeg),
-          headPitch: degToRad(motion.headTiltDeg),
-          torsoLean: degToRad(motion.torsoLeanDeg) * 0.6,
-          motionEnergy: motion.motionEnergy,
-          visibilityOk: motion.visibilityOk,
-          velocityZ: motion.velocityZ
-        });
+      if (this.animationDirector) {
+        this.animationDirector.setGazeFromTracking(motion);
       }
       this.phraseBuilder.updateContext(timestamp, {
         handsPresent: presence.handsPresent,
@@ -323,11 +320,15 @@ export class App {
           response: {
             reply: payload.text,
             emotion: payload.emotion,
-            prosody: payload.prosody
+            prosody: payload.prosody,
+            animation: payload.animation
           },
           latencyMs: 0
         };
         this.applyProsody(payload.prosody);
+        if (this.animationDirector) {
+          this.animationDirector.setAnimationPlan(payload.animation);
+        }
         this.lastConversation.latencyMs = performance.now() - started;
       },
       onAudio: (pcm) => {
@@ -337,11 +338,8 @@ export class App {
   }
 
   private applyProsody(prosody?: ProsodyPayload): void {
-    if (!this.animator || !prosody) return;
-    if (typeof prosody.speakingRate === 'number') {
-      const tempo = Math.max(0, Math.min(1, (prosody.speakingRate - 0.5) / 1));
-      this.animator.setInputs({ motionEnergy: tempo });
-    }
+    if (!this.animationDirector || !prosody) return;
+    this.animationDirector.setProsody(prosody);
   }
 
   private setupAvatar(): void {
@@ -350,9 +348,20 @@ export class App {
     import('../rendering/avatar-three')
       .then(({ ThreeAvatarRenderer: Renderer }) => {
         this.animator = new AnimationEngine();
+        this.animationDirector = new AnimationDirector();
         this.avatarRenderer = new Renderer(this.avatarCanvas as HTMLCanvasElement, {
           onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl),
-          onUpdate: (delta, elapsed) => (this.animator ? this.animator.update(delta, elapsed) : false)
+          onUpdate: (delta, elapsed) => {
+            if (this.animator && this.animationDirector) {
+              const inputs = this.animationDirector.update(delta, elapsed);
+              if (this.animator.usesClipBase()) {
+                this.animator.syncBasePose();
+              }
+              this.animator.setInputs(inputs);
+              return this.animator.update(delta, elapsed);
+            }
+            return this.animator ? this.animator.update(delta, elapsed) : false;
+          }
         });
         return this.avatarRenderer.load(
           '/avatars/anime_girl.glb',
@@ -367,6 +376,16 @@ export class App {
           } else {
             const root = this.avatarRenderer.getModelRoot();
             if (root) this.animator.bindRig(root);
+          }
+          const root = this.avatarRenderer.getModelRoot();
+          if (root) this.animator.bindMorphTargets(root);
+          const clipNames = this.avatarRenderer.getClipNames();
+          if (clipNames.length) {
+            const idle =
+              clipNames.find((name) => name.toLowerCase().includes('idle')) ??
+              clipNames[0];
+            this.avatarRenderer.playClip(idle);
+            this.animator.enableClipBase(true);
           }
         }
       })
@@ -423,8 +442,4 @@ export class App {
     };
     console.debug('payload', payload);
   }
-}
-
-function degToRad(deg: number): number {
-  return (deg * Math.PI) / 180;
 }
