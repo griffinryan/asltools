@@ -43,6 +43,7 @@ export class ConvaiSession {
   private closing = false;
   private lastCommit = 0;
   private bufferedMs = 0;
+  private readyForAudio = false;
 
   constructor(options: ConvaiSessionOptions) {
     this.agentId = options.agentId;
@@ -76,6 +77,7 @@ export class ConvaiSession {
 
   async stop(): Promise<void> {
     this.closing = true;
+    this.readyForAudio = false;
     if (this.mic) {
       await this.mic.stop();
       this.mic = null;
@@ -164,13 +166,6 @@ export class ConvaiSession {
       }
     };
     this.safeSend(JSON.stringify(msg));
-    // Back-compat with earlier drafts that used snake_case
-    this.safeSend(
-      JSON.stringify({
-        type: 'session_update',
-        session: msg.session
-      })
-    );
   }
 
   private async startMic(): Promise<void> {
@@ -190,16 +185,15 @@ export class ConvaiSession {
   }
 
   private sendAudio(frame: Int16Array): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.readyForAudio) return;
     const now = performance.now();
     const audio = encodePcmToBase64(frame);
     try {
-      // Send both audio and audio_base64 for compatibility with newer schemas.
-      this.ws.send(
-        JSON.stringify({ type: 'input_audio_buffer.append', audio, audio_base64: audio })
-      );
+      this.logSend({ type: 'input_audio_buffer.append' });
+      this.ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio }));
       this.bufferedMs += (frame.length / this.sampleRate) * 1000;
       if (now - this.lastCommit > 320 || this.bufferedMs > 640) {
+        this.logSend({ type: 'input_audio_buffer.commit' });
         this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
         this.lastCommit = now;
         this.bufferedMs = 0;
@@ -238,6 +232,7 @@ export class ConvaiSession {
       case 'conversation_initiation_metadata':
       case 'conversation_initiation_metadata_event':
         // Session metadata; no UI action needed but avoid spurious logs.
+        this.readyForAudio = true;
         break;
       case 'transcript':
       case 'transcription':
@@ -317,9 +312,26 @@ export class ConvaiSession {
   private safeSend(payload: string | ArrayBuffer): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     try {
+      this.logSend(payload);
       this.ws.send(payload);
     } catch (err) {
       console.warn('convai send failed', err);
+    }
+  }
+
+  private logSend(payload: string | ArrayBuffer | Record<string, unknown>): void {
+    try {
+      const obj =
+        typeof payload === 'string'
+          ? JSON.parse(payload)
+          : payload instanceof ArrayBuffer
+            ? { type: 'binary', bytes: payload.byteLength }
+            : payload;
+      if (obj && typeof obj === 'object' && 'type' in obj) {
+        console.debug('convai send', (obj as any).type);
+      }
+    } catch {
+      // ignore log errors
     }
   }
 }
