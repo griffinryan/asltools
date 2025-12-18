@@ -122,14 +122,47 @@
         gap: 16px;
         align-items: start;
       }
-      #hud {
+      #conversationPanel {
         padding: 16px;
         border: 1px solid rgba(255,255,255,0.06);
         border-radius: 12px;
-        background: linear-gradient(135deg, rgba(26,32,44,0.85), rgba(8,11,19,0.95));
-        backdrop-filter: blur(10px);
-        max-height: none;
-        overflow: auto;
+        background: linear-gradient(135deg, rgba(26,32,44,0.9), rgba(8,11,19,0.95));
+        display: grid;
+        gap: 12px;
+      }
+      .chat-row {
+        display: grid;
+        grid-template-columns: 64px 1fr;
+        gap: 8px;
+        align-items: start;
+      }
+      .chat-label {
+        font-size: 12px;
+        opacity: 0.75;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        margin-top: 6px;
+      }
+      .chat-bubble {
+        padding: 12px 14px;
+        border-radius: 12px;
+        background: rgba(255,255,255,0.06);
+        border: 1px solid rgba(255,255,255,0.08);
+        font-size: 14px;
+        line-height: 1.5;
+        min-height: 48px;
+      }
+      .chat-bubble.bot {
+        background: rgba(120,180,255,0.08);
+        border-color: rgba(120,180,255,0.2);
+      }
+      .chat-meta {
+        font-size: 12px;
+        opacity: 0.82;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px dashed rgba(255,255,255,0.12);
+        background: rgba(255,255,255,0.02);
       }
       #phrasePanel {
         margin-top: 12px;
@@ -376,12 +409,20 @@
         </div>
       </section>
       <section id="infoRow">
-        <section id="hud">
-          <div class="metric"><span>FPS</span><span id="fps" class="badge">0</span></div>
-          <div class="metric"><span>Frame time</span><span id="frameTime" class="badge">0 ms</span></div>
-          <div class="metric"><span>Landmarks</span><span id="landmarkCount" class="badge">0 / 543</span></div>
-          <div class="metric"><span>SharedArrayBuffer</span><span id="sab" class="badge">unknown</span></div>
-          <div class="metric"><span>Tracker</span><span id="trackerState" class="badge">idle</span></div>
+        <section id="conversationPanel">
+          <div class="section-title">
+            <span>Conversation</span>
+            <span class="badge" id="chatStatus">Live</span>
+          </div>
+          <div class="chat-row">
+            <div class="chat-label">You</div>
+            <div class="chat-bubble" id="chatUser">Waiting for speech…</div>
+          </div>
+          <div class="chat-row">
+            <div class="chat-label">Avatar</div>
+            <div class="chat-bubble bot" id="chatBot">Awaiting response…</div>
+          </div>
+          <div class="chat-meta" id="chatMeta">LLM: idle</div>
         </section>
         <section id="phrasePanel">
           <div class="section-title">

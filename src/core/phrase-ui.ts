@@ -25,6 +25,8 @@ export interface UIExtras {
     tempo?: number;
     gestures?: Array<{ type: string; hand?: string; intensity?: number; durationMs?: number }>;
     safety?: { blocked: boolean; reason?: string; fallbackText?: string };
+    latencyMs?: number;
+    voice?: { fromCache?: boolean };
   };
 }
 
@@ -45,6 +47,9 @@ export class PhraseUI {
   private llmReplyEl: HTMLElement | null;
   private llmMetaEl: HTMLElement | null;
   private llmCuesEl: HTMLElement | null;
+  private chatUserEl: HTMLElement | null;
+  private chatBotEl: HTMLElement | null;
+  private chatMetaEl: HTMLElement | null;
 
   constructor() {
     this.glossList = document.getElementById('glossList');
@@ -63,6 +68,9 @@ export class PhraseUI {
     this.llmReplyEl = document.getElementById('llmReply');
     this.llmMetaEl = document.getElementById('llmMeta');
     this.llmCuesEl = document.getElementById('llmCues');
+    this.chatUserEl = document.getElementById('chatUser');
+    this.chatBotEl = document.getElementById('chatBot');
+    this.chatMetaEl = document.getElementById('chatMeta');
   }
 
   render(
@@ -80,6 +88,7 @@ export class PhraseUI {
     this.renderTranscript(extras);
     this.renderMotion(extras);
     this.renderLLM(extras);
+    this.renderChat(extras);
     if (this.latencyEl && typeof latencyMs === 'number') {
       this.latencyEl.textContent = `${latencyMs.toFixed(1)} ms`;
     }
@@ -297,7 +306,8 @@ export class PhraseUI {
     const safety = llm.safety?.blocked
       ? `Safety: blocked (${llm.safety.reason ?? 'unspecified'})`
       : 'Safety: clear';
-    this.llmMetaEl.textContent = [emotion, prosody, tempo, safety].join(' • ');
+    const cache = llm.voice?.fromCache ? 'Cache: yes' : 'Cache: no';
+    this.llmMetaEl.textContent = [emotion, prosody, tempo, safety, cache].join(' • ');
 
     if (!llm.gestures || llm.gestures.length === 0) {
       this.llmCuesEl.textContent = 'No gesture cues yet.';
@@ -314,5 +324,35 @@ export class PhraseUI {
         .join(' | ');
       this.llmCuesEl.textContent = list;
     }
+  }
+
+  private renderChat(extras?: UIExtras): void {
+    if (!this.chatUserEl || !this.chatBotEl || !this.chatMetaEl) return;
+    const t = extras?.transcript;
+    const userText = t?.text ? t.text : 'Waiting for speech…';
+    this.chatUserEl.textContent = t?.isFinal ? userText : `${userText} …`;
+
+    const llm = extras?.llm;
+    if (!llm) {
+      this.chatBotEl.textContent = 'LLM not configured.';
+      this.chatMetaEl.textContent = 'LLM: unavailable';
+      return;
+    }
+    const safetyBlocked = llm.safety?.blocked;
+    if (safetyBlocked) {
+      this.chatBotEl.textContent = llm.safety?.fallbackText ?? 'Muted for safety.';
+    } else {
+      this.chatBotEl.textContent = llm.reply ? llm.reply : llm.pending ? 'Generating…' : 'No reply yet.';
+    }
+    const parts: string[] = [];
+    parts.push(llm.pending ? 'LLM: pending' : llm.reply ? 'LLM: ready' : 'LLM: idle');
+    if (llm.latencyMs !== undefined) {
+      parts.push(`Latency: ${llm.latencyMs.toFixed(0)} ms`);
+    }
+    if (llm.voice?.fromCache !== undefined) {
+      parts.push(`Cache: ${llm.voice.fromCache ? 'yes' : 'no'}`);
+    }
+    parts.push(llm.safety?.blocked ? 'Safety: blocked' : 'Safety: clear');
+    this.chatMetaEl.textContent = parts.join(' • ');
   }
 }

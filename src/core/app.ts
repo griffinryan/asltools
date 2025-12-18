@@ -14,6 +14,8 @@ import { SpeechCapture, type TranscriptUpdate } from './speech';
 import { MotionEstimator } from './motion';
 import { ConversationLoop } from './conversation/conversation-loop';
 import type { ConversationObservation, ConversationResult } from './conversation/types';
+import { ElevenLabsTTS } from './conversation/tts';
+import { AudioPlayer } from './audio-player';
 
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
@@ -46,6 +48,9 @@ export class App {
   private lastSnapshot: ReturnType<PhraseBuilder['snapshot']> | null = null;
   private lastMotion: ReturnType<MotionEstimator['update']> | null = null;
   private llmPending = false;
+  private tts: ElevenLabsTTS | null = null;
+  private audio: AudioPlayer | null = null;
+  private playingFromCache = false;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -82,6 +87,7 @@ export class App {
     this.startRecognizerWorker(this.tracker.getBuffers());
     this.setupSpeech();
     this.setupConversation();
+    this.setupTTS();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
 
@@ -182,6 +188,7 @@ export class App {
           llm: this.lastConversation
             ? {
                 pending: this.llmPending,
+                latencyMs: this.lastConversation.latencyMs,
                 reply: this.lastConversation.response.reply,
                 emotion: this.lastConversation.response.emotion?.primary,
                 valence: this.lastConversation.response.emotion?.valence,
@@ -189,7 +196,8 @@ export class App {
                 speakingRate: this.lastConversation.response.prosody?.speakingRate,
                 tempo: this.lastConversation.response.animation?.tempo,
                 gestures: this.lastConversation.response.animation?.gestures ?? [],
-                safety: this.lastConversation.response.safety
+                safety: this.lastConversation.response.safety,
+                voice: this.tts ? { fromCache: this.playingFromCache } : undefined
               }
             : { pending: this.llmPending }
         }
@@ -279,6 +287,24 @@ export class App {
     });
   }
 
+  private setupTTS(): void {
+    const voiceId = import.meta.env.VITE_ELEVEN_VOICE_ID;
+    if (!voiceId) {
+      console.warn('VITE_ELEVEN_VOICE_ID not set; TTS playback disabled.');
+      return;
+    }
+    this.tts = new ElevenLabsTTS({
+      apiKey: import.meta.env.VITE_ELEVEN_API_KEY,
+      voiceId,
+      modelId: import.meta.env.VITE_ELEVEN_MODEL_ID ?? 'eleven_turbo_v2_5',
+      stability: 0.6,
+      similarityBoost: 0.65,
+      style: 0.4,
+      optimizeStreamingLatency: 2
+    });
+    this.audio = new AudioPlayer();
+  }
+
   private async handleFinalTranscript(update: TranscriptUpdate): Promise<void> {
     if (!this.conversation) return;
     const presence = this.tracker?.getPresence();
@@ -313,6 +339,7 @@ export class App {
       const result = await this.conversation.generate(observation);
       this.lastConversation = result;
       this.applyLLMCues(result);
+      await this.speak(result);
     } catch (err) {
       console.error('Conversation loop failed', err);
     } finally {
@@ -355,6 +382,35 @@ export class App {
     if (typeof tempo === 'number') {
       const clamped = Math.max(0, Math.min(1, tempo));
       this.animator.setInputs({ motionEnergy: clamped });
+    }
+  }
+
+  private async speak(result: ConversationResult): Promise<void> {
+    if (!this.tts || !this.audio) return;
+    const reply = result.response.reply;
+    if (!reply) return;
+    const emotion = result.response.emotion;
+    const arousal = emotion?.arousal ?? 0.3;
+    const valence = emotion?.valence ?? 0;
+
+    const stability = clamp(1 - arousal * 0.6, 0.25, 0.95);
+    const style = clamp(arousal * 1.2 + (valence > 0.2 ? 0.05 : 0), 0, 1);
+    const similarityBoost = 0.65;
+    const latencyPref = this.lastSnapshot?.handPresence.present ? 2 : 3;
+    this.tts.configure({
+      stability,
+      style,
+      similarityBoost,
+      optimizeStreamingLatency: latencyPref
+    });
+
+    try {
+      const synth = await this.tts.synth({ text: reply });
+      this.playingFromCache = synth.fromCache;
+      const volumeDb = result.response.prosody?.volumeDeltaDb ?? 0;
+      await this.audio.play(synth.audio, volumeDb);
+    } catch (err) {
+      console.error('TTS failed', err);
     }
   }
 
