@@ -41,9 +41,10 @@ export class ConvaiSession {
   private ws: WebSocket | null = null;
   private mic: MicStream | null = null;
   private closing = false;
-  private lastCommit = 0;
-  private bufferedMs = 0;
   private readyForAudio = false;
+  private conversationId?: string;
+  private userAudioFormat?: string;
+  private agentAudioFormat?: string;
 
   constructor(options: ConvaiSessionOptions) {
     this.agentId = options.agentId;
@@ -61,8 +62,6 @@ export class ConvaiSession {
     if (this.ws) return;
     this.onStatus?.('connecting');
     this.closing = false;
-    this.lastCommit = performance.now();
-    this.bufferedMs = 0;
     await this.startMic();
     try {
       const signed = await this.getSignedUrl();
@@ -83,12 +82,6 @@ export class ConvaiSession {
       this.mic = null;
     }
     if (this.ws) {
-      try {
-        this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-        this.ws.send(JSON.stringify({ type: 'input_audio_buffer.clear' }));
-      } catch {
-        // ignore
-      }
       try {
         this.ws.close();
       } catch {
@@ -128,7 +121,7 @@ export class ConvaiSession {
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => {
         this.onStatus?.('connected');
-        this.sendSessionConfig();
+        this.sendConversationInit();
         resolve();
       };
       ws.onerror = (ev) => {
@@ -151,18 +144,13 @@ export class ConvaiSession {
     });
   }
 
-  private sendSessionConfig(): void {
+  private sendConversationInit(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const msg = {
-      // The convai websocket mirrors the OpenAI realtime schema: use session.update
-      type: 'session.update',
-      session: {
-        agent_id: this.agentId,
-        user_input_audio_format: 'pcm_16000',
-        agent_output_audio_format: 'pcm_16000',
-        input_audio_format: { mime_type: 'audio/pcm', sample_rate: this.sampleRate, channels: 1 },
-        output_audio_format: { mime_type: 'audio/pcm', sample_rate: this.sampleRate, channels: 1 },
-        metadata: { client: 'asltools', platform: 'web' }
+      type: 'conversation_initiation_client_data',
+      dynamic_variables: {
+        client: 'asltools',
+        platform: 'web'
       }
     };
     this.safeSend(JSON.stringify(msg));
@@ -186,18 +174,10 @@ export class ConvaiSession {
 
   private sendAudio(frame: Int16Array): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.readyForAudio) return;
-    const now = performance.now();
     const audio = encodePcmToBase64(frame);
     try {
-      this.logSend({ type: 'input_audio_buffer.append' });
-      this.ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio }));
-      this.bufferedMs += (frame.length / this.sampleRate) * 1000;
-      if (now - this.lastCommit > 320 || this.bufferedMs > 640) {
-        this.logSend({ type: 'input_audio_buffer.commit' });
-        this.ws.send(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-        this.lastCommit = now;
-        this.bufferedMs = 0;
-      }
+      this.logSend({ user_audio_chunk: '...' });
+      this.ws.send(JSON.stringify({ user_audio_chunk: audio }));
     } catch (err) {
       console.warn('convai audio send failed', err);
     }
@@ -224,88 +204,69 @@ export class ConvaiSession {
       console.warn('convai non-json message', text.slice(0, 200));
       return;
     }
-    const type = json.type || json.event || json.message_type;
+    let type = json.type || json.event || json.message_type;
+    if (!type) {
+      if (json.conversation_initiation_metadata_event) {
+        type = 'conversation_initiation_metadata';
+      } else if (json.user_transcription_event) {
+        type = 'user_transcript';
+      } else if (json.agent_response_event) {
+        type = 'agent_response';
+      } else if (json.audio_event) {
+        type = 'audio';
+      } else if (json.ping_event) {
+        type = 'ping';
+      }
+    }
     if (type) {
       console.debug('convai message type', type);
     }
     switch (type) {
       case 'conversation_initiation_metadata':
       case 'conversation_initiation_metadata_event':
-        // Session metadata; no UI action needed but avoid spurious logs.
         this.readyForAudio = true;
+        this.conversationId = json?.conversation_initiation_metadata_event?.conversation_id;
+        this.userAudioFormat =
+          json?.conversation_initiation_metadata_event?.user_input_audio_format;
+        this.agentAudioFormat =
+          json?.conversation_initiation_metadata_event?.agent_output_audio_format;
+        if (this.userAudioFormat && this.userAudioFormat !== 'pcm_16000') {
+          console.warn('convai user audio format mismatch', this.userAudioFormat);
+        }
         break;
-      case 'transcript':
-      case 'transcription':
-      case 'asr':
       case 'user_transcript':
         this.onTranscript?.({
-          text: json.text ?? json.transcript ?? '',
-          isFinal: !!json.final || type === 'user_transcript',
-          confidence: typeof json.confidence === 'number' ? json.confidence : undefined
+          text: json?.user_transcription_event?.user_transcript ?? '',
+          isFinal: true,
+          confidence: undefined
         });
         break;
-      case 'tentative_user_transcript':
-        this.onTranscript?.({
-          text: json.text ?? json.transcript ?? '',
-          isFinal: false,
-          confidence: typeof json.confidence === 'number' ? json.confidence : undefined
-        });
-        break;
-      case 'agent_reply':
-      case 'response':
       case 'agent_response':
         this.onReply?.({
-          text: json.text ?? json.reply ?? '',
+          text: json?.agent_response_event?.agent_response ?? '',
           emotion: sanitizeEmotion(json.emotion),
           prosody: sanitizeProsody(json.prosody)
         });
         break;
-      case 'conversation_response':
-      case 'agent_response_chunk':
-        if (json.text || json.reply) {
-          this.onReply?.({
-            text: json.text ?? json.reply ?? '',
-            emotion: sanitizeEmotion(json.emotion),
-            prosody: sanitizeProsody(json.prosody)
-          });
-        }
-        if (json.audio_base64 || json.output_audio || json.output_audio_base64) {
-          const base64 = (json.audio_base64 ?? json.output_audio ?? json.output_audio_base64) as
-            | string
-            | undefined;
-          if (base64) {
-            const pcm = decodeBase64ToPcm(base64);
-            if (pcm) this.onAudio?.(pcm);
-          }
+      case 'audio': {
+        const base64 = json?.audio_event?.audio_base_64 as string | undefined;
+        if (base64) {
+          const pcm = decodeBase64ToPcm(base64);
+          if (pcm) this.onAudio?.(pcm);
         }
         break;
+      }
       case 'ping':
-        this.safeSend(JSON.stringify({ type: 'pong' }));
+        this.safeSend(
+          JSON.stringify({ type: 'pong', event_id: json?.ping_event?.event_id })
+        );
         break;
       case 'error':
         console.error('convai server error', json);
         this.onStatus?.('error');
         break;
       default:
-        if (json.text && json.final !== undefined) {
-          this.onTranscript?.({
-            text: json.text,
-            isFinal: !!json.final,
-            confidence: typeof json.confidence === 'number' ? json.confidence : undefined
-          });
-        } else if (json.reply) {
-          this.onReply?.({
-            text: json.reply,
-            emotion: sanitizeEmotion(json.emotion),
-            prosody: sanitizeProsody(json.prosody)
-          });
-        } else if (json.audio_base64 || json.audio || json.output_audio || json.output_audio_base64) {
-          const base64 = (json.audio_base64 ?? json.output_audio_base64 ?? json.output_audio ?? json.audio) as string;
-          const pcm = decodeBase64ToPcm(base64);
-          if (pcm) this.onAudio?.(pcm);
-        } else {
-          console.debug('convai message', json);
-        }
+        console.debug('convai message', json);
     }
   }
 
