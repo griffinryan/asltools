@@ -33,6 +33,9 @@ export const samplePhrases: PhraseDefinition[] = [
       { gloss: 'WHAT', holdMs: 300 }
     ],
     allowCoarticulation: true,
-    maxGapMs: 500
+    maxGapMs: 500,
+    affect: { allowed: ['neutral', 'positive'], minConfidence: 0.1 },
+    finalizeOnHandDrop: true,
+    cooloffMs: 600
   }
 ];

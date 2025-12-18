@@ -1,44 +1,46 @@
-# ASL Tools (next-gen)
+# ASL Tools
 
-High-performance, WebGL2-first ASL perception stack inspired by the previous `janietools` prototype. The goal is a clean, measurable pipeline that pairs MediaPipe’s latest tasks with our own PhraseBuilder logic for reliable ASL phrase detection at 60 FPS. Foundational model for true visual recognition.
+Guardrail-first ASL perception and response stack. GPU MediaPipe tracking feeds a SharedArrayBuffer ring buffer, the ONNX recognizer worker scores glosses, PhraseBuilder enforces temporal/affect guardrails, and the WebGL2 HUD renders the same stream the model consumes.
 
-## What we are building
-- Ultra-smooth holistic tracking (hands, face, pose) with MediaPipe Tasks and our own WebGL2 renderer.
-- Worker-driven inference and filtering (SharedArrayBuffer where available) to keep the main thread free for UI.
-- PhraseBuilder that fuses temporal handshapes, mouth/eyebrow cues, and body pose into confident ASL units.
-- Extensible vocabulary and dataset hooks (How2Sign, ASL Citizen, custom captures) with reproducible preprocessing.
-- Tasteful UI/UX: minimal chrome, clear state, and tooling to debug timing/latency.
+## What works today
+- GPU-backed MediaPipe Tasks tracker (hands, face, pose) with SharedArrayBuffer packing and a WebGL2 renderer/HUD running at interactive rates.
+- Recognizer worker normalizes landmark windows, runs ONNX (`how2sign.onnx`) or synthetic fallback, and emits gloss hypotheses with per-modality quality + latency.
+- PhraseBuilder fuses gloss stream, hand presence, affect, motion, and speech bias; finalizes phrases on hand drop with hysteresis and guardrail rationales.
+- SpeechCapture biases recognition via Web Speech API transcripts; RagHelper surfaces glossary/context for top glosses.
+- Full training/export pipeline for How2Sign (contrastive encoder + classifier logits + index) under `model/`, emitting web-ready assets in `public/models/`.
 
-## Why this is different
-- Lessons from `janietools`: zero-copy shared buffers, Kalman smoothing, adaptive sampling, and GPU-friendly landmark packing will be reused without the legacy noise.
-- MediaPipe roadmap aware: modern Tasks (Hand/Pose/Face/Detector) with WebAssembly + WebGL backends, fallbacks for Holistic where it is still stronger.
-- Designed for future WebGPU/mesh shaders while shipping a performant WebGL2 baseline.
+## System architecture
+- Entry shell: `index.html` → `src/main.ts` → `src/core/app.ts` wires tracker, renderer, HUD, recognizer worker, PhraseBuilder, RAG, speech, and motion estimator.
+- Tracking: `src/tracking/mediapipe-tasks-tracker.ts` runs MediaPipe Tasks on the GPU, writes landmarks to `LandmarkBuffer` (SAB when available), and exposes presence/affect snapshots.
+- Rendering: `src/rendering/renderer.ts` draws pose/hand/face points + connections; `src/rendering/hud.ts` shows FPS, frame time, landmark counts, SAB availability, and tracker state.
+- Recognition: `src/recognition/asl-recognizer.worker.ts` consumes the SAB, normalizes windows, runs ONNX via `onnxruntime-web`, and emits `GlossHypothesis` frames; `src/recognition/types.ts` documents the message schema.
+- Guardrails/UI: `src/core/phrase-builder.ts` keeps a temporal window with affect/audio weighting and hand-drop finalization; `src/core/phrase-ui.ts` surfaces glosses, phrases, guardrail reasons, mic/mode, motion, and RAG context.
+- Audio/context: `src/core/speech.ts` wraps the Web Speech API for transcript biasing; `src/recognition/rag.ts` loads `/rag/asl-lex.json` for lightweight glossary/context enrichment.
+- Vocabulary: schema in `src/vocab/schema.ts` and seed data in `src/vocab/sample.ts` for phrase definitions and gloss metadata.
 
-## Getting started
-- Dev server: `npm install` then `npm run dev` (Vite).
-- Entry points: `index.html` + `src/main.ts`.
-- Core scaffolding: `src/core/app.ts`, `src/tracking/mediapipe-tasks-tracker.ts`, `src/rendering/renderer.ts`, `src/rendering/hud.ts`.
-- Vocabulary schema: `src/vocab/schema.ts` with sample entries in `src/vocab/sample.ts`.
+Data path (simplified):
+Camera → MediaPipe Tasks → `LandmarkBuffer` (SAB) → {WebGL HUD, recognizer worker} → gloss hypotheses → PhraseBuilder guardrails → Phrase UI + RAG → payload for downstream API/AvatarEngine.
 
-## Status
-Scaffolding is in place with UI shell, tracker/renderer stubs, and HUD wiring. No MediaPipe or inference code has been ported yet—follow `docs/ROADMAP.md` for the phased plan.
+## Run locally
+- Install deps: `npm install`
+- Dev server: `npm run dev` (Vite, hot reload)
+- Typecheck/build: `npm run build`
+- Preview build: `npm run preview`
 
-## Training a How2Sign model (contrastive + logits)
+Models are served from `public/models/` by default (`how2sign.onnx`, `how2sign-labels.txt`, `how2sign-encoder.onnx`, `how2sign_index/...`). Enable COOP/COEP headers (or equivalent `<meta>` during local dev) to unlock SharedArrayBuffer; see `src/lib/coop-coep.ts`.
 
-We keep the full training/export pipeline under `model/`. On Apple Silicon:
+## Training pipeline
+- Everything lives under `model/` and is Apple Silicon-friendly (TensorFlow Metal + CPU fallbacks). See `model/README.md` for the full walkthrough.
+- One-shot run: `uv venv .venv && source .venv/bin/activate && uv pip install -r model/requirements.txt && make -C model all`
+- Key artifacts (written to `public/models/`):
+  - `how2sign.onnx` + `how2sign-labels.txt`: classifier logits for the web worker.
+  - `how2sign-encoder.onnx` + `how2sign_index/{embeddings.npy,label_ids.npy,meta.json}`: contrastive encoder + retrieval index for RAG/SignX.
+- Intermediate artifacts stay under `model/artifacts/how2sign_contrastive/`; use `make -C model small` for smoke runs.
 
-```bash
-# create venv
-uv venv .venv && source .venv/bin/activate
-uv pip install -r model/requirements.txt
+## Working with the app
+- Use the UI `Start/Stop` controls to toggle tracking/recognition; the HUD shows perf + SAB status.
+- Guardrail payloads (mode, affect, motion, transcript, glosses/phrases, safety state) are logged to `console.debug` for downstream API or AvatarEngine integration.
+- When hands are absent but audio is present, the app runs in `audio-only` mode; hand return reactivates `asl+audio` guardrails.
 
-# end-to-end: manifest -> extract -> train -> export encoder + logits -> index
-make -C model all
-```
-
-Key outputs (written to `public/models/` for the webapp):
-- `how2sign.onnx` + `how2sign-labels.txt`: classifier logits for gloss IDs (webapp worker expects this).
-- `how2sign-encoder.onnx`: contrastive encoder for embeddings.
-- `how2sign_index/{embeddings.npy,label_ids.npy,meta.json}`: retrieval index for RAG/SignX.
-
-Artifacts stay under `model/artifacts/how2sign_contrastive/` for reuse. See `model/README.md` for details and a `small` target to sanity check with fewer samples/epochs.
+## Next steps
+We’re ready to build upward: OpenAI-compatible responder bridge, avatar/animation targets, richer vocab + safety metadata, and recording/replay + perf harnesses. See `docs/ROADMAP.md` for the forward plan.
