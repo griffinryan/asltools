@@ -83,7 +83,7 @@ export class AnimationEngine {
   private legMetrics: LegMetrics = {
     left: { upper: 0.45, lower: 0.45 },
     right: { upper: 0.45, lower: 0.45 },
-    footSpan: 0.18
+    footSpan: 0.16
   };
   private supportFoot: 'left' | 'right' = 'left';
   private feet = {
@@ -95,8 +95,8 @@ export class AnimationEngine {
     right: { upper: 0.35, lower: 0.32 }
   };
   private armTargets = {
-    left: new V3(-0.08, 0, -0.05),
-    right: new V3(0.08, 0, -0.05)
+    left: new V3(-0.06, 0.08, -0.12),
+    right: new V3(0.06, 0.08, -0.12)
   };
 
   bindRig(model: Object3D): void {
@@ -279,23 +279,21 @@ export class AnimationEngine {
     return touched;
   }
 
-  private applyFeet(com: Vector3, time: number, comVel: Vector3, weight: number): boolean {
+  private applyFeet(com: Vector3, time: number, _comVel: Vector3, weight: number): boolean {
     if (!this.bindPose) return false;
     const leftFoot = this.rig.leftFoot;
     const rightFoot = this.rig.rightFoot;
     if (!leftFoot && !rightFoot) return false;
     const span = this.legMetrics.footSpan || 0.18;
-    // Update support foot: favor COM x, bias by forward motion
     const forwardBias = (this.inputs.velocityZ ?? 0) * 0.1;
     if (com.x + forwardBias > span * 0.15) this.supportFoot = 'right';
     else if (com.x + forwardBias < -span * 0.15) this.supportFoot = 'left';
 
-    // Update foot targets
-    this.updateFootTargets(com, comVel, time);
+    this.updateFootTargets(com, time);
 
     let touched = false;
-    const hipsPos = this.getBindPos(this.rig.hips).add(this.pelvisSpring.pos.clone().multiplyScalar(weight));
-    const hipYaw = 0;
+    const hipHeight = (this.legMetrics.left.upper + this.legMetrics.left.lower) * 0.97;
+    const hipsPos = new V3(0, hipHeight, 0).add(this.pelvisSpring.pos.clone().multiplyScalar(weight));
     if (leftFoot) {
       const solved = this.solveLegIK(
         hipsPos,
@@ -331,8 +329,8 @@ export class AnimationEngine {
     const swayX = clampScalar(com.x * 0.3, -0.1, 0.1);
     const fwd = clampScalar(com.z * 0.3, -0.1, 0.1);
 
-    const leftTarget = this.armTargets.left.clone().add(new V3(swayX - 0.04, 0, fwd));
-    const rightTarget = this.armTargets.right.clone().add(new V3(swayX + 0.04, 0, fwd));
+    const leftTarget = this.armTargets.left.clone().add(new V3(swayX - 0.02, 0.0, fwd * 0.4));
+    const rightTarget = this.armTargets.right.clone().add(new V3(swayX + 0.02, 0.0, fwd * 0.4));
 
     const lSolve = this.solveArmIK(
       this.getBindPos(this.rig.leftUpperArm),
@@ -382,8 +380,8 @@ export class AnimationEngine {
     if (!this.bindPose) return false;
     let touched = false;
     if (this.rig.spine) {
-      const pitch = headPitch * 0.25 * weight + torsoLean * 0.5 * weight;
-      const yaw = headYaw * 0.15 * weight;
+      const pitch = headPitch * 0.25 * weight + torsoLean * 0.5 * weight - 0.05;
+      const yaw = headYaw * 0.12 * weight;
       const roll = -torsoLean * 0.3 * weight;
       applyOffset(this.rig.spine, this.bindPose, quatFromEuler(pitch, yaw, roll));
       touched = true;
@@ -554,26 +552,27 @@ export class AnimationEngine {
     this.feet.right.t = 0;
   }
 
-  private updateFootTargets(com: Vector3, _comVel: Vector3, time: number): void {
+  private updateFootTargets(com: Vector3, time: number): void {
     const span = this.legMetrics.footSpan || 0.18;
     const forward = clampScalar(this.inputs.velocityZ ?? 0, -1, 1);
     const swingFoot = this.supportFoot === 'left' ? 'right' : 'left';
     const plantFoot = this.supportFoot;
     const plantOffsetX = clampScalar(com.x * 0.2, -span * 0.2, span * 0.2);
-    const plantOffsetZ = clampScalar(com.z * 0.2, -0.08, 0.08);
+    const plantOffsetZ = clampScalar(com.z * 0.18, -0.05, 0.05);
     const plantTarget =
       plantFoot === 'left'
-        ? this.getBindPos(this.rig.leftFoot).add(new V3(plantOffsetX, 0, plantOffsetZ))
-        : this.getBindPos(this.rig.rightFoot).add(new V3(plantOffsetX, 0, plantOffsetZ));
-    this.feet[plantFoot].target.lerp(plantTarget, 0.35);
+        ? new V3(-span * 0.35 + plantOffsetX, 0, 0.02 + plantOffsetZ)
+        : new V3(span * 0.35 + plantOffsetX, 0, 0.02 + plantOffsetZ);
+    this.feet[plantFoot].target.lerp(plantTarget, 0.4);
     this.feet[plantFoot].state = 'plant';
 
-    const swingBase =
-      swingFoot === 'left' ? this.getBindPos(this.rig.leftFoot) : this.getBindPos(this.rig.rightFoot);
     const stepDir = forward * 0.08;
-    const lift = Math.sin(time * 6) * Math.max(0, Math.abs(forward) - 0.05) * 0.04;
-    const swingTarget = swingBase.clone().add(new V3(0, lift, stepDir));
-    this.feet[swingFoot].target.lerp(swingTarget, 0.4);
+    const lift = Math.sin(time * 4) * Math.max(0, Math.abs(forward) - 0.05) * 0.03;
+    const swingTarget =
+      swingFoot === 'left'
+        ? new V3(-span * 0.35, lift, 0.02 + stepDir)
+        : new V3(span * 0.35, lift, 0.02 + stepDir);
+    this.feet[swingFoot].target.lerp(swingTarget, 0.35);
     this.feet[swingFoot].state = Math.abs(forward) > 0.05 ? 'swing' : 'plant';
   }
 
@@ -584,19 +583,19 @@ export class AnimationEngine {
     lowerLen: number,
     poleDir: 1 | -1
   ): { upper: Quaternion; lower: Quaternion; foot: Quaternion } {
-    const dist = clampScalar(target.distanceTo(hipPos), 0.15, upperLen + lowerLen - 1e-3);
-    const yaw = Math.atan2(target.x - hipPos.x, target.z - hipPos.z);
+    const dist = clampScalar(target.distanceTo(hipPos), 0.25, upperLen + lowerLen - 1e-3);
+    const yaw = clampScalar(Math.atan2(target.x - hipPos.x, target.z - hipPos.z), -0.6, 0.6);
     const pitchToTarget = -Math.atan2(target.y - hipPos.y, Math.abs(target.z - hipPos.z) + 1e-4);
     const a = upperLen;
     const b = lowerLen;
     const c = dist;
     const cosKnee = clampScalar((a * a + b * b - c * c) / (2 * a * b), -1, 1);
-    const knee = Math.PI - Math.acos(cosKnee);
-    const hipPitch = pitchToTarget - knee * 0.4;
+    const knee = clampScalar(Math.PI - Math.acos(cosKnee), 0, 1.6);
+    const hipPitch = clampScalar(pitchToTarget - knee * 0.4, -1.2, 0.6);
 
     const upper = quatFromEuler(hipPitch, yaw, poleDir * 0.05);
     const lower = quatFromEuler(-knee, 0, 0);
-    const foot = quatFromEuler(-pitchToTarget + knee * 0.2, yaw, 0);
+    const foot = quatFromEuler(clampScalar(-pitchToTarget + knee * 0.2, -0.5, 0.5), yaw, 0);
     return { upper, lower, foot };
   }
 
@@ -607,18 +606,18 @@ export class AnimationEngine {
     lowerLen: number,
     poleDir: 1 | -1
   ): { upper: Quaternion; lower: Quaternion; hand: Quaternion } {
-    const dist = clampScalar(target.distanceTo(shoulderPos), 0.08, upperLen + lowerLen - 1e-3);
-    const yaw = Math.atan2(target.x - shoulderPos.x, target.z - shoulderPos.z);
+    const dist = clampScalar(target.distanceTo(shoulderPos), 0.1, upperLen + lowerLen - 1e-3);
+    const yaw = clampScalar(Math.atan2(target.x - shoulderPos.x, target.z - shoulderPos.z), -1, 1);
     const pitchToTarget = -Math.atan2(target.y - shoulderPos.y, Math.abs(target.z - shoulderPos.z) + 1e-4);
     const a = upperLen;
     const b = lowerLen;
     const c = dist;
     const cosElbow = clampScalar((a * a + b * b - c * c) / (2 * a * b), -1, 1);
-    const elbow = Math.PI - Math.acos(cosElbow);
-    const shoulderPitch = pitchToTarget - elbow * 0.4;
-    const upper = quatFromEuler(shoulderPitch, yaw, poleDir * 0.15);
+    const elbow = clampScalar(Math.PI - Math.acos(cosElbow), 0, 1.4);
+    const shoulderPitch = clampScalar(pitchToTarget - elbow * 0.4, -1.4, 0.4);
+    const upper = quatFromEuler(shoulderPitch, yaw, poleDir * 0.2);
     const lower = quatFromEuler(-elbow, 0, 0);
-    const hand = quatFromEuler(-pitchToTarget + elbow * 0.2, yaw, poleDir * 0.05);
+    const hand = quatFromEuler(clampScalar(-pitchToTarget + elbow * 0.25, -0.5, 0.5), yaw, poleDir * 0.08);
     return { upper, lower, hand };
   }
 
@@ -680,11 +679,11 @@ export class AnimationEngine {
   }
 
   private computeArmTargets(): { left: Vector3; right: Vector3 } {
-    const left = this.rig.leftHand ? this.getBindPos(this.rig.leftHand) : new V3(-0.08, 0, -0.05);
-    const right = this.rig.rightHand ? this.getBindPos(this.rig.rightHand) : new V3(0.08, 0, -0.05);
+    const left = this.rig.leftHand ? this.getBindPos(this.rig.leftHand) : new V3(-0.08, 0.08, -0.12);
+    const right = this.rig.rightHand ? this.getBindPos(this.rig.rightHand) : new V3(0.08, 0.08, -0.12);
     return {
-      left: left.add(new V3(0, -0.02, 0.02)),
-      right: right.add(new V3(0, -0.02, 0.02))
+      left: left.add(new V3(-0.02, -0.02, 0.04)),
+      right: right.add(new V3(0.02, -0.02, 0.04))
     };
   }
 
