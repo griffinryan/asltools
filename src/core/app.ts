@@ -10,12 +10,11 @@ import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
-import { SpeechCapture, type TranscriptUpdate } from './speech';
+import type { TranscriptUpdate } from './speech';
 import { MotionEstimator } from './motion';
-import { ConversationLoop } from './conversation/conversation-loop';
-import type { ConversationObservation, ConversationResult } from './conversation/types';
-import { ElevenLabsTTS } from './conversation/tts';
-import { AudioPlayer } from './audio-player';
+import { ConvaiSession, type ConvaiStatus } from './conversation/convai-session';
+import type { EmotionPayload, ProsodyPayload } from './conversation/convai-session';
+import { PcmPlayer } from './audio/pcm-player';
 
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
@@ -37,20 +36,28 @@ export class App {
   private ragContext: { title: string; body: string } | null = null;
   private lastGlossId: string | null = null;
   private labels: string[] = DEFAULT_LABELS;
-  private speech: SpeechCapture | null = null;
   private transcript: TranscriptUpdate | null = null;
   private micStatus: 'off' | 'listening' | 'unavailable' | 'error' = 'unavailable';
   private motion: MotionEstimator | null = null;
   private lastPayloadLog = 0;
   private animator: AnimationEngine | null = null;
-  private conversation: ConversationLoop | null = null;
-  private lastConversation: ConversationResult | null = null;
+  private lastConversation:
+    | {
+        response: {
+          reply: string;
+          emotion?: EmotionPayload;
+          prosody?: ProsodyPayload;
+          safety?: { blocked: boolean; reason?: string };
+        };
+        latencyMs: number;
+      }
+    | null = null;
   private lastSnapshot: ReturnType<PhraseBuilder['snapshot']> | null = null;
   private lastMotion: ReturnType<MotionEstimator['update']> | null = null;
   private llmPending = false;
-  private tts: ElevenLabsTTS | null = null;
-  private audio: AudioPlayer | null = null;
-  private playingFromCache = false;
+  private convai: ConvaiSession | null = null;
+  private pcm: PcmPlayer | null = null;
+  private convaiStatus: ConvaiStatus = 'idle';
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -85,9 +92,7 @@ export class App {
     this.rag = new RagHelper();
     this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
-    this.setupSpeech();
-    this.setupConversation();
-    this.setupTTS();
+    this.setupConvai();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
 
@@ -105,7 +110,15 @@ export class App {
     if (this.running) return;
 
     await this.tracker.start();
-    this.speech?.start();
+    if (this.convai) {
+      try {
+        await this.convai.start();
+      } catch (err) {
+        console.error('Convai failed to start', err);
+      }
+    } else {
+      console.warn('Convai not configured; skipping audio conversation.');
+    }
     this.recognizer?.postMessage({
       type: 'init',
       buffers: this.tracker.getBuffers(),
@@ -126,8 +139,8 @@ export class App {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
-    this.speech?.stop();
-    this.audio?.stop();
+    void this.convai?.stop();
+    this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
   }
@@ -195,10 +208,7 @@ export class App {
                 valence: this.lastConversation.response.emotion?.valence,
                 arousal: this.lastConversation.response.emotion?.arousal,
                 speakingRate: this.lastConversation.response.prosody?.speakingRate,
-                tempo: this.lastConversation.response.animation?.tempo,
-                gestures: this.lastConversation.response.animation?.gestures ?? [],
-                safety: this.lastConversation.response.safety,
-                voice: this.tts ? { fromCache: this.playingFromCache } : undefined
+                safety: this.lastConversation.response.safety
               }
             : { pending: this.llmPending }
         }
@@ -265,172 +275,62 @@ export class App {
     }
   }
 
-  private setupSpeech(): void {
-    this.speech = new SpeechCapture({
-      onStatus: (status) => {
-        this.micStatus = status;
-      },
-      onTranscript: (update) => {
-        this.transcript = update;
-        if (update.isFinal) {
-          void this.handleFinalTranscript(update);
-        }
-      }
-    });
-  }
-
-  private setupConversation(): void {
-    this.conversation = new ConversationLoop({
-      endpoint: import.meta.env.VITE_LLM_ENDPOINT,
-      apiKey: import.meta.env.VITE_LLM_API_KEY,
-      model: import.meta.env.VITE_LLM_MODEL,
-      temperature: 0.35
-    });
-  }
-
-  private setupTTS(): void {
-    const voiceId = import.meta.env.VITE_ELEVEN_VOICE_ID;
-    if (!voiceId) {
-      console.warn('VITE_ELEVEN_VOICE_ID not set; TTS playback disabled.');
+  private setupConvai(): void {
+    const agentId = import.meta.env.VITE_ELEVEN_AGENT_ID;
+    if (!agentId) {
+      console.warn('VITE_ELEVEN_AGENT_ID not set; convai disabled.');
       return;
     }
-    this.tts = new ElevenLabsTTS({
+    this.pcm = new PcmPlayer();
+    this.convai = new ConvaiSession({
+      agentId,
       apiKey: import.meta.env.VITE_ELEVEN_API_KEY,
-      voiceId,
-      modelId: import.meta.env.VITE_ELEVEN_MODEL_ID ?? 'eleven_turbo_v2_5',
-      stability: 0.6,
-      similarityBoost: 0.65,
-      style: 0.4,
-      optimizeStreamingLatency: 2
-    });
-    this.audio = new AudioPlayer();
-  }
-
-  private async handleFinalTranscript(update: TranscriptUpdate): Promise<void> {
-    if (!this.conversation) return;
-    const presence = this.tracker?.getPresence();
-    const snapshot = this.lastSnapshot;
-    const motion = this.lastMotion;
-    const affect = snapshot?.affect ?? this.tracker?.getAffect() ?? null;
-    const mode: ConversationObservation['mode'] = presence?.handsPresent ? 'asl+audio' : 'audio-only';
-
-    const observation: ConversationObservation = {
-      transcript: update.text,
-      asrConfidence: update.confidence ?? 0.5,
-      isFinal: update.isFinal,
-      affect: this.mapAffect(affect),
-      motion: motion
-        ? {
-            headTiltDeg: motion.headTiltDeg,
-            headTurnDeg: motion.headTurnDeg,
-            torsoLeanDeg: motion.torsoLeanDeg,
-            motionEnergy: motion.motionEnergy,
-            visibilityOk: motion.visibilityOk
-          }
-        : null,
-      mode,
-      guardrailMuted: snapshot?.guardrail.muted,
-      guardrailReasons: snapshot?.guardrail.reasons ?? [],
-      latencyBudgetMs: 9000,
-      contextWindow: this.conversation.getHistory()
-    };
-
-    this.llmPending = true;
-    try {
-      const result = await this.conversation.generate(observation);
-      this.lastConversation = result;
-      this.applyLLMCues(result);
-      await this.speak(result);
-    } catch (err) {
-      console.error('Conversation loop failed', err);
-    } finally {
-      this.llmPending = false;
-    }
-  }
-
-  private mapAffect(
-    affect: ReturnType<NonNullable<App['tracker']>['getAffect']> | null
-  ): ConversationObservation['affect'] | null {
-    if (!affect) return null;
-    const bucket = affect.bucket?.toLowerCase?.() ?? 'neutral';
-    const valenceMap: Record<string, number> = {
-      happy: 0.6,
-      excited: 0.7,
-      neutral: 0,
-      sad: -0.5,
-      angry: -0.7,
-      calm: 0.1
-    };
-    const arousalMap: Record<string, number> = {
-      happy: 0.6,
-      excited: 0.75,
-      neutral: 0.25,
-      sad: 0.2,
-      angry: 0.7,
-      calm: 0.2
-    };
-    return {
-      bucket,
-      confidence: affect.confidence,
-      valence: valenceMap[bucket] ?? 0,
-      arousal: arousalMap[bucket] ?? 0.25
-    };
-  }
-
-  private applyLLMCues(result: ConversationResult): void {
-    if (!this.animator) return;
-    const tempo = result.response.animation?.tempo;
-    if (typeof tempo === 'number') {
-      const clamped = Math.max(0, Math.min(1, tempo));
-      this.animator.setInputs({ motionEnergy: clamped });
-    }
-  }
-
-  private async speak(result: ConversationResult): Promise<void> {
-    if (!this.tts || !this.audio) return;
-    const reply = result.response.reply;
-    if (!reply) return;
-    const emotion = result.response.emotion;
-    const arousal = emotion?.arousal ?? 0.3;
-    const valence = emotion?.valence ?? 0;
-
-    const stability = clamp(1 - arousal * 0.6, 0.25, 0.95);
-    const style = clamp(arousal * 1.2 + (valence > 0.2 ? 0.05 : 0), 0, 1);
-    const similarityBoost = 0.65;
-    const latencyPref = this.lastSnapshot?.handPresence.present ? 2 : 3;
-    this.tts.configure({
-      stability,
-      style,
-      similarityBoost,
-      optimizeStreamingLatency: latencyPref
-    });
-
-    const wasListening = this.micStatus === 'listening';
-    if (wasListening) {
-      this.speech?.stop();
-    }
-
-    try {
-      const volumeDb = result.response.prosody?.volumeDeltaDb ?? 0;
-      if (this.audio.supportsStreaming()) {
-        try {
-          const synthStream = await this.tts.synthStream({ text: reply });
-          this.playingFromCache = false;
-          await this.audio.playStream(synthStream.stream, volumeDb);
-          return;
-        } catch (err) {
-          console.warn('Streaming TTS failed; falling back to buffered audio', err);
+      baseUrl: import.meta.env.VITE_ELEVEN_CONVAI_BASE,
+      sampleRate: 16000,
+      onStatus: (state) => {
+        this.convaiStatus = state;
+        if (state === 'connected') {
+          this.micStatus = 'listening';
+        } else if (state === 'connecting') {
+          this.micStatus = 'unavailable';
+        } else if (state === 'error') {
+          this.micStatus = 'error';
+        } else {
+          this.micStatus = 'off';
         }
+      },
+      onTranscript: (update) => {
+        this.transcript = {
+          text: update.text,
+          confidence: update.confidence ?? 0.5,
+          isFinal: update.isFinal
+        };
+      },
+      onReply: (payload) => {
+        const started = performance.now();
+        this.lastConversation = {
+          response: {
+            reply: payload.text,
+            emotion: payload.emotion,
+            prosody: payload.prosody
+          },
+          latencyMs: 0
+        };
+        this.applyProsody(payload.prosody);
+        this.lastConversation.latencyMs = performance.now() - started;
+        this.llmPending = false;
+      },
+      onAudio: (pcm) => {
+        this.pcm?.enqueue(pcm);
       }
-      const synth = await this.tts.synth({ text: reply });
-      this.playingFromCache = synth.fromCache;
-      await this.audio.play(synth.audio, volumeDb);
-    } catch (err) {
-      console.error('TTS failed', err);
-    } finally {
-      if (wasListening) {
-        this.speech?.start();
-      }
+    });
+  }
+
+  private applyProsody(prosody?: ProsodyPayload): void {
+    if (!this.animator || !prosody) return;
+    if (typeof prosody.speakingRate === 'number') {
+      const tempo = Math.max(0, Math.min(1, (prosody.speakingRate - 0.5) / 1));
+      this.animator.setInputs({ motionEnergy: tempo });
     }
   }
 
@@ -517,8 +417,4 @@ export class App {
 
 function degToRad(deg: number): number {
   return (deg * Math.PI) / 180;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
 }
