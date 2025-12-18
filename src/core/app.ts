@@ -127,6 +127,7 @@ export class App {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
     this.speech?.stop();
+    this.audio?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
   }
@@ -404,13 +405,32 @@ export class App {
       optimizeStreamingLatency: latencyPref
     });
 
+    const wasListening = this.micStatus === 'listening';
+    if (wasListening) {
+      this.speech?.stop();
+    }
+
     try {
+      const volumeDb = result.response.prosody?.volumeDeltaDb ?? 0;
+      if (this.audio.supportsStreaming()) {
+        try {
+          const synthStream = await this.tts.synthStream({ text: reply });
+          this.playingFromCache = false;
+          await this.audio.playStream(synthStream.stream, volumeDb);
+          return;
+        } catch (err) {
+          console.warn('Streaming TTS failed; falling back to buffered audio', err);
+        }
+      }
       const synth = await this.tts.synth({ text: reply });
       this.playingFromCache = synth.fromCache;
-      const volumeDb = result.response.prosody?.volumeDeltaDb ?? 0;
       await this.audio.play(synth.audio, volumeDb);
     } catch (err) {
       console.error('TTS failed', err);
+    } finally {
+      if (wasListening) {
+        this.speech?.start();
+      }
     }
   }
 
@@ -497,4 +517,8 @@ export class App {
 
 function degToRad(deg: number): number {
   return (deg * Math.PI) / 180;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
 }

@@ -22,6 +22,12 @@ export interface SynthResult {
   settings: Required<Pick<ElevenLabsOptions, 'voiceId' | 'modelId' | 'stability' | 'style'>>;
 }
 
+export interface SynthStreamResult {
+  stream: ReadableStream<Uint8Array>;
+  fromCache: false;
+  settings: Required<Pick<ElevenLabsOptions, 'voiceId' | 'modelId' | 'stability' | 'style'>>;
+}
+
 type CacheKey = string;
 
 /**
@@ -73,18 +79,7 @@ export class ElevenLabsTTS {
     if (!this.apiKey) {
       throw new Error('ElevenLabs API key missing (VITE_ELEVEN_API_KEY)');
     }
-    const body = {
-      text: this.injectPauses(params.text),
-      model_id: this.modelId,
-      voice_settings: {
-        stability: this.stability,
-        similarity_boost: this.similarityBoost,
-        style: this.style,
-        use_speaker_boost: this.useSpeakerBoost
-      },
-      optimize_streaming_latency: this.optimizeStreamingLatency,
-      output_format: this.outputFormat
-    };
+    const body = this.buildRequestBody(params.text);
     const cacheKey = this.makeKey(body);
     if (this.cache.has(cacheKey)) {
       return {
@@ -124,6 +119,50 @@ export class ElevenLabsTTS {
     };
   }
 
+  async synthStream(params: SynthParams): Promise<SynthStreamResult> {
+    if (!this.apiKey) {
+      throw new Error('ElevenLabs API key missing (VITE_ELEVEN_API_KEY)');
+    }
+    const body = this.buildRequestBody(params.text);
+    const res = await fetch(`${this.endpoint}/${this.voiceId}/stream`, {
+      method: 'POST',
+      headers: {
+        'xi-api-key': this.apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'audio/mpeg'
+      },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`ElevenLabs streaming TTS failed: ${res.status} ${res.statusText}`);
+    }
+    return {
+      stream: res.body,
+      fromCache: false,
+      settings: {
+        voiceId: this.voiceId,
+        modelId: this.modelId,
+        stability: this.stability,
+        style: this.style
+      }
+    };
+  }
+
+  private buildRequestBody(text: string) {
+    return {
+      text: this.injectPauses(text),
+      model_id: this.modelId,
+      voice_settings: {
+        stability: this.stability,
+        similarity_boost: this.similarityBoost,
+        style: this.style,
+        use_speaker_boost: this.useSpeakerBoost
+      },
+      optimize_streaming_latency: this.optimizeStreamingLatency,
+      output_format: this.outputFormat
+    };
+  }
+
   private makeKey(body: Record<string, unknown>): CacheKey {
     return JSON.stringify(body);
   }
@@ -131,8 +170,10 @@ export class ElevenLabsTTS {
   private put(key: CacheKey, audio: ArrayBuffer): void {
     this.cache.set(key, audio);
     if (this.cache.size > this.maxCache) {
-      const first = this.cache.keys().next().value;
-      this.cache.delete(first);
+      const first = this.cache.keys().next().value as CacheKey | undefined;
+      if (first !== undefined) {
+        this.cache.delete(first);
+      }
     }
   }
 
