@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^0.10.12",
+    "elevenlabs": "^1.59.0",
     "gl-matrix": "^3.4.4",
     "onnxruntime-web": "^1.17.1",
     "three": "^0.182.0"
