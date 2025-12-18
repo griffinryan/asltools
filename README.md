@@ -6,7 +6,7 @@ Guardrail-first ASL perception and response stack. GPU MediaPipe tracking feeds 
 - GPU-backed MediaPipe Tasks tracker (hands, face, pose) with SharedArrayBuffer packing and a WebGL2 renderer/HUD running at interactive rates.
 - Recognizer worker normalizes landmark windows, runs ONNX (`how2sign.onnx`) or synthetic fallback, and emits gloss hypotheses with per-modality quality + latency.
 - PhraseBuilder fuses gloss stream, hand presence, affect, motion, and speech bias; finalizes phrases on hand drop with hysteresis and guardrail rationales.
-- SpeechCapture biases recognition via Web Speech API transcripts; RagHelper surfaces glossary/context for top glosses.
+- ConvAI streaming mic bridge (ElevenLabs signed URL) replaces the Web Speech API for two-way speech; RagHelper surfaces glossary/context for top glosses.
 - Full training/export pipeline for How2Sign (contrastive encoder + classifier logits + index) under `model/`, emitting web-ready assets in `public/models/`.
 
 ## System architecture

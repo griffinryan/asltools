@@ -143,6 +143,8 @@ export class App {
     this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
+    this.llmPending = false;
+    this.lastConversation = null;
   }
 
   private frame = (timestamp: number) => {
@@ -282,6 +284,7 @@ export class App {
       return;
     }
     this.pcm = new PcmPlayer();
+    const chatStatusEl = document.getElementById('chatStatus');
     this.convai = new ConvaiSession({
       agentId,
       apiKey: import.meta.env.VITE_ELEVEN_API_KEY,
@@ -289,6 +292,10 @@ export class App {
       sampleRate: 16000,
       onStatus: (state) => {
         this.convaiStatus = state;
+        if (chatStatusEl) {
+          chatStatusEl.textContent = `Convai: ${state}`;
+          chatStatusEl.dataset.state = state;
+        }
         if (state === 'connected') {
           this.micStatus = 'listening';
         } else if (state === 'connecting') {
@@ -305,9 +312,13 @@ export class App {
           confidence: update.confidence ?? 0.5,
           isFinal: update.isFinal
         };
+        if (update.isFinal) {
+          this.llmPending = true;
+        }
       },
       onReply: (payload) => {
         const started = performance.now();
+        this.llmPending = false;
         this.lastConversation = {
           response: {
             reply: payload.text,
@@ -318,7 +329,6 @@ export class App {
         };
         this.applyProsody(payload.prosody);
         this.lastConversation.latencyMs = performance.now() - started;
-        this.llmPending = false;
       },
       onAudio: (pcm) => {
         this.pcm?.enqueue(pcm);
