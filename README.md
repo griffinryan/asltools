@@ -5,6 +5,7 @@ Realtime MediaPipe tracking with a shared HUD, avatar preview, and OpenAI Realti
 ## What works today
 - GPU-backed MediaPipe Tasks tracker (hands, face, pose) with SharedArrayBuffer packing and a WebGL2 renderer/HUD running at interactive rates.
 - Motion estimator from pose world landmarks plus affect snapshots from the tracker.
+- Low-cadence MediaPipe Object Detector with live bounding boxes over the webcam view.
 - OpenAI Realtime websocket mic bridge for two-way speech (PCM16 streaming + transcripts) and LLM response UI.
 - Avatar preview renderer with animation hooks ready for conversational cues.
 
@@ -12,6 +13,7 @@ Realtime MediaPipe tracking with a shared HUD, avatar preview, and OpenAI Realti
 - Entry shell: `index.html` → `src/main.ts` → `src/core/app.ts` wires tracker, renderer, HUD, motion estimator, status UI, realtime session, and avatar renderer.
 - Tracking: `src/tracking/mediapipe-tasks-tracker.ts` runs MediaPipe Tasks on the GPU, writes landmarks to `LandmarkBuffer` (SAB when available), and exposes presence/affect snapshots.
 - Rendering: `src/rendering/renderer.ts` draws pose/hand/face points + connections; `src/rendering/hud.ts` shows FPS, frame time, landmark counts, SAB availability, and tracker state.
+- Object detection: `src/vision/object-detector.ts` runs a throttled MediaPipe Object Detector; `src/vision/object-overlay.ts` draws live bounding boxes and labels.
 - Conversation: `src/core/conversation/realtime-session.ts` streams microphone audio to OpenAI Realtime and handles transcripts + replies.
 - Motion: `src/core/motion.ts` derives head/torso orientation and motion energy from pose world landmarks.
 - Avatar: `src/rendering/avatar-three.ts` + animation director/engine provide a preview surface for conversational cues.
