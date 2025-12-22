@@ -11,6 +11,10 @@ export interface ObjectDetectorRunnerOptions {
   wasmPath?: string;
   modelPath?: string;
   onResults?: (result: ObjectDetectorResult) => void;
+  excludeCategories?: string[];
+  maxAreaRatio?: number;
+  minAreaRatio?: number;
+  filterMinScore?: number;
 }
 
 const DEFAULT_WASM_PATH =
@@ -27,12 +31,17 @@ export class ObjectDetectorRunner {
   private lastRun = 0;
   private running = false;
   private lastResult: ObjectDetectorResult | null = null;
+  private lastFilteredResult: ObjectDetectorResult | null = null;
   private readonly minIntervalMs: number;
   private readonly onResults?: (result: ObjectDetectorResult) => void;
   private readonly wasmPath: string;
   private readonly modelPath: string;
   private readonly scoreThreshold?: number;
   private readonly maxResults?: number;
+  private readonly excludeCategories: Set<string>;
+  private readonly maxAreaRatio?: number;
+  private readonly minAreaRatio?: number;
+  private readonly filterMinScore?: number;
 
   constructor(private video: HTMLVideoElement, options: ObjectDetectorRunnerOptions = {}) {
     const maxHz = options.maxHz ?? 3;
@@ -42,6 +51,12 @@ export class ObjectDetectorRunner {
     this.modelPath = options.modelPath ?? DEFAULT_MODEL_PATH;
     this.scoreThreshold = options.scoreThreshold;
     this.maxResults = options.maxResults;
+    this.excludeCategories = new Set(
+      (options.excludeCategories ?? []).map((entry) => entry.trim().toLowerCase()).filter(Boolean)
+    );
+    this.maxAreaRatio = options.maxAreaRatio;
+    this.minAreaRatio = options.minAreaRatio;
+    this.filterMinScore = options.filterMinScore;
   }
 
   getStatus(): 'idle' | 'loading' | 'ready' | 'error' {
@@ -50,6 +65,10 @@ export class ObjectDetectorRunner {
 
   getLastResult(): ObjectDetectorResult | null {
     return this.lastResult;
+  }
+
+  getLastFilteredResult(): ObjectDetectorResult | null {
+    return this.lastFilteredResult ?? this.lastResult;
   }
 
   async initialize(): Promise<void> {
@@ -83,7 +102,8 @@ export class ObjectDetectorRunner {
     try {
       const result = this.detector.detectForVideo(this.video, now);
       this.lastResult = result;
-      this.onResults?.(result);
+      this.lastFilteredResult = this.filterResult(result);
+      this.onResults?.(this.lastFilteredResult);
     } catch (err) {
       console.error('Object detector failed', err);
     } finally {
@@ -94,5 +114,30 @@ export class ObjectDetectorRunner {
 
   clear(): void {
     this.lastResult = null;
+    this.lastFilteredResult = null;
+  }
+
+  private filterResult(result: ObjectDetectorResult): ObjectDetectorResult {
+    if (!result.detections.length) return result;
+    if (!this.excludeCategories.size && !this.maxAreaRatio && !this.minAreaRatio && !this.filterMinScore) {
+      return result;
+    }
+    const vw = this.video.videoWidth || 1;
+    const vh = this.video.videoHeight || 1;
+    const frameArea = vw * vh;
+    const detections = result.detections.filter((det) => {
+      if (!det.categories?.length) return false;
+      const best = det.categories.reduce((acc, next) => (next.score > acc.score ? next : acc), det.categories[0]);
+      if (this.filterMinScore !== undefined && best.score < this.filterMinScore) return false;
+      const name = (best.categoryName ?? '').trim().toLowerCase();
+      if (name && this.excludeCategories.has(name)) return false;
+      if (det.boundingBox && frameArea > 0) {
+        const areaRatio = (det.boundingBox.width * det.boundingBox.height) / frameArea;
+        if (this.maxAreaRatio !== undefined && areaRatio > this.maxAreaRatio) return false;
+        if (this.minAreaRatio !== undefined && areaRatio < this.minAreaRatio) return false;
+      }
+      return true;
+    });
+    return { ...result, detections };
   }
 }
