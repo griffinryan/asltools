@@ -154,10 +154,27 @@ export class RealtimeSession {
         type: 'session.update',
         session: {
           voice: this.voice,
+          instructions:
+            'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.',
           modalities: ['audio', 'text'],
           input_audio_format: 'pcm16',
           output_audio_format: 'pcm16',
           input_audio_transcription: { model: 'gpt-4o-transcribe' }
+        }
+      })
+    );
+  }
+
+  sendInputText(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.safeSend(
+      JSON.stringify({
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_text', text: trimmed }]
         }
       })
     );

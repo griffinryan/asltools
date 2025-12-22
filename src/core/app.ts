@@ -12,16 +12,22 @@ import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-se
 import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
 import type { AnimationPlan } from './conversation/types';
 import { PcmPlayer } from './audio/pcm-player';
+import { ObjectDetectorRunner } from '../vision/object-detector';
+import { ObjectOverlay } from '../vision/object-overlay';
+import { VisualContextBuilder } from './conversation/visual-context';
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
+  private objectCanvas: HTMLCanvasElement | null = null;
   private renderer: BasicRenderer | null = null;
   private hud: HUD | null = null;
   private tracker: Tracker | null = null;
   private statusUI: StatusUI | null = null;
+  private objectDetector: ObjectDetectorRunner | null = null;
+  private objectOverlay: ObjectOverlay | null = null;
   private avatarCanvas: HTMLCanvasElement | null = null;
   private avatarRenderer: ThreeAvatarRenderer | null = null;
   private transcript: TranscriptUpdate | null = null;
@@ -30,6 +36,7 @@ export class App {
   private lastPayloadLog = 0;
   private animator: AnimationEngine | null = null;
   private animationDirector: AnimationDirector | null = null;
+  private visualContext: VisualContextBuilder | null = null;
   private lastConversation:
     | {
         response: {
@@ -54,9 +61,10 @@ export class App {
   async initialize(): Promise<void> {
     this.videoEl = document.getElementById('webcam') as HTMLVideoElement | null;
     this.canvasEl = document.getElementById('canvas') as HTMLCanvasElement | null;
+    this.objectCanvas = document.getElementById('objectOverlay') as HTMLCanvasElement | null;
     this.avatarCanvas = document.getElementById('avatarCanvas') as HTMLCanvasElement | null;
 
-    if (!this.videoEl || !this.canvasEl) {
+    if (!this.videoEl || !this.canvasEl || !this.objectCanvas) {
       throw new Error('Canvas or video element missing from DOM');
     }
 
@@ -76,9 +84,23 @@ export class App {
       trackerStateEl: document.getElementById('trackerState')
     });
     this.statusUI = new StatusUI();
+    this.objectDetector = new ObjectDetectorRunner(this.videoEl, {
+      maxHz: 3,
+      scoreThreshold: 0.5,
+      maxResults: 6,
+      filterMinScore: 0.5,
+      maxAreaRatio: 0.7,
+      excludeCategories: ['person', 'human', 'man', 'woman', 'people']
+    });
+    this.objectOverlay = new ObjectOverlay(this.objectCanvas, this.videoEl, {
+      minScore: 0.5
+    });
+    this.visualContext = new VisualContextBuilder({ minIntervalMs: 1250, maxObjects: 4 });
     this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
+
+    await this.objectDetector.initialize();
 
     await this.tracker.initialize();
     this.hud.setSharedArrayBufferStatus(
@@ -129,6 +151,8 @@ export class App {
     this.hud?.setTrackerState('idle');
     this.llmPending = false;
     this.lastConversation = null;
+    this.objectDetector?.clear();
+    this.objectOverlay?.clear();
   }
 
   private frame = (timestamp: number) => {
@@ -149,6 +173,10 @@ export class App {
     const drawStats = this.renderer.draw();
     if (drawStats.points === 0 && metrics.landmarks === 0) {
       this.hud.setTrackerState('warming up');
+    }
+    if (this.objectDetector) {
+      this.objectDetector.update(timestamp);
+      this.objectOverlay?.render(this.objectDetector.getLastFilteredResult());
     }
 
     if (this.statusUI) {
@@ -332,6 +360,7 @@ export class App {
       presence,
       affect,
       motion,
+      objects: this.objectDetector?.getLastFilteredResult() ?? null,
       transcript: this.transcript ?? null,
       llm: {
         pending: this.llmPending,
@@ -339,5 +368,19 @@ export class App {
       }
     };
     console.debug('payload', payload);
+
+    if (this.visualContext && this.videoEl) {
+      const summary = this.visualContext.update({
+        now,
+        presence,
+        affect: affect ?? null,
+        motion: motion ?? null,
+        objects: this.objectDetector?.getLastFilteredResult() ?? null,
+        frame: { width: this.videoEl.videoWidth, height: this.videoEl.videoHeight }
+      });
+      if (summary) {
+        this.realtime?.sendInputText(summary);
+      }
+    }
   }
 }
