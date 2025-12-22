@@ -5,20 +5,22 @@ import { TasksTracker } from '../tracking/mediapipe-tasks-tracker';
 import type { Tracker } from '../tracking/tracker';
 import type { ThreeAvatarRenderer, AvatarStatus } from '../rendering/avatar-three';
 import { AnimationEngine } from '../animation/engine';
-import { sampleVocabulary } from '../vocab/sample';
+import { AnimationDirector } from '../animation/director';
 import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
-import type { TranscriptUpdate } from './speech';
 import { MotionEstimator } from './motion';
-import { ConvaiSession, type ConvaiStatus } from './conversation/convai-session';
-import type { EmotionPayload, ProsodyPayload } from './conversation/convai-session';
+import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-session';
+import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
+import type { AnimationPlan } from './conversation/types';
 import { PcmPlayer } from './audio/pcm-player';
 
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
 const DEFAULT_LABELS = ['HELLO', 'FRIEND', 'THANK-YOU', 'WHAT', 'PLEASE', 'YES', 'NO'];
+
+type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
@@ -41,12 +43,14 @@ export class App {
   private motion: MotionEstimator | null = null;
   private lastPayloadLog = 0;
   private animator: AnimationEngine | null = null;
+  private animationDirector: AnimationDirector | null = null;
   private lastConversation:
     | {
         response: {
           reply: string;
           emotion?: EmotionPayload;
           prosody?: ProsodyPayload;
+          animation?: AnimationPlan;
           safety?: { blocked: boolean; reason?: string };
         };
         latencyMs: number;
@@ -55,9 +59,9 @@ export class App {
   private lastSnapshot: ReturnType<PhraseBuilder['snapshot']> | null = null;
   private lastMotion: ReturnType<MotionEstimator['update']> | null = null;
   private llmPending = false;
-  private convai: ConvaiSession | null = null;
+  private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
-  private convaiStatus: ConvaiStatus = 'idle';
+  private realtimeStatus: RealtimeStatus = 'idle';
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -92,7 +96,7 @@ export class App {
     this.rag = new RagHelper();
     this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
-    this.setupConvai();
+    this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
 
@@ -101,34 +105,35 @@ export class App {
       typeof SharedArrayBuffer !== 'undefined' && crossOriginIsolated
     );
 
-    // Surface initial vocab size to console for now
-    console.info('Vocabulary entries loaded:', sampleVocabulary.length);
   }
 
   async start(): Promise<void> {
     if (!this.renderer || !this.tracker || !this.videoEl) return;
     if (this.running) return;
 
+    const micPromise = this.realtime?.prepareMic();
     await this.tracker.start();
-    if (this.convai) {
+    if (micPromise) {
       try {
-        await this.convai.start();
+        await micPromise;
       } catch (err) {
-        console.error('Convai failed to start', err);
+        console.error('Microphone permission denied', err);
+        this.micStatus = 'error';
+      }
+    }
+    if (this.realtime) {
+      if (this.micStatus === 'error') {
+        console.warn('Microphone permission denied; realtime audio disabled.');
+      } else {
+        try {
+          await this.realtime.start();
+        } catch (err) {
+          console.error('Realtime failed to start', err);
+        }
       }
     } else {
-      console.warn('Convai not configured; skipping audio conversation.');
+      console.warn('Realtime not configured; skipping audio conversation.');
     }
-    this.recognizer?.postMessage({
-      type: 'init',
-      buffers: this.tracker.getBuffers(),
-      config: {
-        maxHz: 18,
-        minConfidence: 0.45,
-        modelUrl: MODEL_URL,
-        labels: this.labels
-      }
-    });
     this.running = true;
     this.lastFrame = performance.now();
     this.hud?.setTrackerState('running');
@@ -139,7 +144,7 @@ export class App {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
-    void this.convai?.stop();
+    void this.realtime?.stop();
     this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
@@ -171,15 +176,8 @@ export class App {
       const presence = this.tracker.getPresence();
       const affect = this.tracker.getAffect();
       const motion = this.motion ? this.motion.update(timestamp) : null;
-      if (this.animator && motion) {
-        this.animator.setInputs({
-          headYaw: degToRad(motion.headTurnDeg),
-          headPitch: degToRad(motion.headTiltDeg),
-          torsoLean: degToRad(motion.torsoLeanDeg) * 0.6,
-          motionEnergy: motion.motionEnergy,
-          visibilityOk: motion.visibilityOk,
-          velocityZ: motion.velocityZ
-        });
+      if (this.animationDirector) {
+        this.animationDirector.setGazeFromTracking(motion);
       }
       this.phraseBuilder.updateContext(timestamp, {
         handsPresent: presence.handsPresent,
@@ -277,29 +275,32 @@ export class App {
     }
   }
 
-  private setupConvai(): void {
-    const agentId = import.meta.env.VITE_ELEVEN_AGENT_ID;
-    if (!agentId) {
-      console.warn('VITE_ELEVEN_AGENT_ID not set; convai disabled.');
+  private setupRealtime(): void {
+    const apiKey = import.meta.env.VITE_OPENAI_API_KEY;
+    if (!apiKey) {
+      console.warn('VITE_OPENAI_API_KEY not set; realtime disabled.');
       return;
     }
     this.pcm = new PcmPlayer();
     const chatStatusEl = document.getElementById('chatStatus');
-    this.convai = new ConvaiSession({
-      agentId,
-      apiKey: import.meta.env.VITE_ELEVEN_API_KEY,
-      baseUrl: import.meta.env.VITE_ELEVEN_CONVAI_BASE,
-      sampleRate: 16000,
+    this.realtime = new RealtimeSession({
+      apiKey,
+      baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
+      model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
+      voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
+      sampleRate: 24000,
       onStatus: (state) => {
-        this.convaiStatus = state;
+        this.realtimeStatus = state;
         if (chatStatusEl) {
-          chatStatusEl.textContent = `Convai: ${state}`;
+          chatStatusEl.textContent = `Realtime: ${state}`;
           chatStatusEl.dataset.state = state;
         }
         if (state === 'connected') {
           this.micStatus = 'listening';
         } else if (state === 'connecting') {
-          this.micStatus = 'unavailable';
+          if (this.micStatus !== 'error') {
+            this.micStatus = 'unavailable';
+          }
         } else if (state === 'error') {
           this.micStatus = 'error';
         } else {
@@ -323,25 +324,26 @@ export class App {
           response: {
             reply: payload.text,
             emotion: payload.emotion,
-            prosody: payload.prosody
+            prosody: payload.prosody,
+            animation: payload.animation
           },
           latencyMs: 0
         };
         this.applyProsody(payload.prosody);
+        if (this.animationDirector) {
+          this.animationDirector.setAnimationPlan(payload.animation);
+        }
         this.lastConversation.latencyMs = performance.now() - started;
       },
       onAudio: (pcm) => {
-        this.pcm?.enqueue(pcm);
+        this.pcm?.enqueue(pcm, 24000);
       }
     });
   }
 
   private applyProsody(prosody?: ProsodyPayload): void {
-    if (!this.animator || !prosody) return;
-    if (typeof prosody.speakingRate === 'number') {
-      const tempo = Math.max(0, Math.min(1, (prosody.speakingRate - 0.5) / 1));
-      this.animator.setInputs({ motionEnergy: tempo });
-    }
+    if (!this.animationDirector || !prosody) return;
+    this.animationDirector.setProsody(prosody);
   }
 
   private setupAvatar(): void {
@@ -350,9 +352,20 @@ export class App {
     import('../rendering/avatar-three')
       .then(({ ThreeAvatarRenderer: Renderer }) => {
         this.animator = new AnimationEngine();
+        this.animationDirector = new AnimationDirector();
         this.avatarRenderer = new Renderer(this.avatarCanvas as HTMLCanvasElement, {
           onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl),
-          onUpdate: (delta, elapsed) => (this.animator ? this.animator.update(delta, elapsed) : false)
+          onUpdate: (delta, elapsed) => {
+            if (this.animator && this.animationDirector) {
+              const inputs = this.animationDirector.update(delta, elapsed);
+              if (this.animator.usesClipBase()) {
+                this.animator.syncBasePose();
+              }
+              this.animator.setInputs(inputs);
+              return this.animator.update(delta, elapsed);
+            }
+            return this.animator ? this.animator.update(delta, elapsed) : false;
+          }
         });
         return this.avatarRenderer.load(
           '/avatars/anime_girl.glb',
@@ -367,6 +380,16 @@ export class App {
           } else {
             const root = this.avatarRenderer.getModelRoot();
             if (root) this.animator.bindRig(root);
+          }
+          const root = this.avatarRenderer.getModelRoot();
+          if (root) this.animator.bindMorphTargets(root);
+          const clipNames = this.avatarRenderer.getClipNames();
+          if (clipNames.length) {
+            const idle =
+              clipNames.find((name) => name.toLowerCase().includes('idle')) ??
+              clipNames[0];
+            this.avatarRenderer.playClip(idle);
+            this.animator.enableClipBase(true);
           }
         }
       })
@@ -423,8 +446,4 @@ export class App {
     };
     console.debug('payload', payload);
   }
-}
-
-function degToRad(deg: number): number {
-  return (deg * Math.PI) / 180;
 }

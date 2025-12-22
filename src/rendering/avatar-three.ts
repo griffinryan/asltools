@@ -1,5 +1,7 @@
 import {
   AmbientLight,
+  AnimationClip,
+  AnimationMixer,
   Box3,
   Color,
   Clock,
@@ -12,6 +14,7 @@ import {
   WebGLRenderer
 } from 'three';
 import type { Object3D } from 'three';
+import type { AnimationAction } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { SkinnedMesh } from 'three';
@@ -41,6 +44,9 @@ export class ThreeAvatarRenderer {
   private modelRoot: Object3D | null = null;
   private grounded = false;
   private skeletonBones: Object3D[] = [];
+  private mixer: AnimationMixer | null = null;
+  private clips: AnimationClip[] = [];
+  private activeAction: AnimationAction | null = null;
 
   constructor(private canvas: HTMLCanvasElement, options: AvatarOptions = {}) {
     this.dprCap = options.maxDevicePixelRatio ?? 1.75;
@@ -85,6 +91,12 @@ export class ThreeAvatarRenderer {
       this.scene.add(glb.scene);
       this.modelRoot = glb.scene;
       this.captureSkeletonBones(glb.scene);
+      this.clips = glb.animations ?? [];
+      this.clips.forEach((clip, index) => {
+        if (!clip.name) clip.name = `clip_${index}`;
+      });
+      this.mixer = this.clips.length ? new AnimationMixer(glb.scene) : null;
+      this.activeAction = null;
       this.groundModel();
       this.frameCamera(glb.scene);
       this.setStatus('ready', onStatus);
@@ -106,6 +118,7 @@ export class ThreeAvatarRenderer {
     const delta = this.clock.getDelta();
     this.elapsed += delta;
     const changed = this.controls.update();
+    if (this.mixer) this.mixer.update(delta);
     const animated = this.updateFn ? this.updateFn(delta, this.elapsed) : false;
     this.renderer.render(this.scene, this.camera);
     if (this.updateFn || this.needsRender || changed || animated) {
@@ -195,6 +208,25 @@ export class ThreeAvatarRenderer {
 
   getSkeletonBones(): Object3D[] {
     return this.skeletonBones;
+  }
+
+  getClipNames(): string[] {
+    return this.clips.map((clip) => clip.name);
+  }
+
+  playClip(name?: string): void {
+    if (!this.mixer || !this.clips.length) return;
+    const clip = name ? this.clips.find((c) => c.name === name) : this.clips[0];
+    if (!clip) return;
+    if (this.activeAction) {
+      this.activeAction.fadeOut(0.2);
+    }
+    const action = this.mixer.clipAction(clip);
+    action.reset();
+    action.fadeIn(0.2);
+    action.play();
+    this.activeAction = action;
+    this.requestRender();
   }
 
   private groundModel(): void {

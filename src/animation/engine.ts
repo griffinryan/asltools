@@ -14,8 +14,14 @@ export enum AvatarState {
 export type AnimatorInputs = {
   headYaw?: number;
   headPitch?: number;
+  gazeYaw?: number;
+  gazePitch?: number;
+  headGestureYaw?: number;
+  headGesturePitch?: number;
   torsoLean?: number;
   motionEnergy?: number;
+  postureOpenness?: number;
+  gestureBeat?: number;
   visibilityOk?: boolean;
   velocityZ?: number;
   triggerTwirl?: boolean;
@@ -57,6 +63,8 @@ const DEFAULT_IDLE: IdleConfig = {
   swayAmplitude: 0.04,
   swayFrequency: 0.2
 };
+const MAX_EYE_YAW = 0.35;
+const MAX_EYE_PITCH = 0.3;
 
 export class AnimationEngine {
   private state: AvatarState = AvatarState.Idle;
@@ -68,6 +76,10 @@ export class AnimationEngine {
   private clip: PoseClip = idleRelaxed;
   private clipTime = 0;
   private bindPose: BindPose | null = null;
+  private basePose: BindPose | null = null;
+  private useClipBase = false;
+  private rigNodes: Object3D[] = [];
+  private eyeMorphs: EyeMorphs | null = null;
   private comSpring = { pos: new V3(), vel: new V3(), k: 45, d: 12 };
   private pelvisSpring = { pos: new V3(), vel: new V3(), k: 38, d: 10 };
   private leftArm = { angle: new V3(), velocity: new V3(), rest: new V3(-1.55, 0.1, 0.14) };
@@ -102,6 +114,8 @@ export class AnimationEngine {
   bindRig(model: Object3D): void {
     this.rig = mapRig(model);
     this.bindPose = captureBindPose(model);
+    this.rigNodes = collectRigNodes(this.rig);
+    this.basePose = captureBindPoseFromBones(this.rigNodes);
     this.upperMask = rigMask(this.rig, 'upper');
     this.lowerMask = rigMask(this.rig, 'lower');
     this.comSpring.pos.set(0, 0, 0);
@@ -126,6 +140,8 @@ export class AnimationEngine {
   bindRigFromBones(bones: Object3D[]): void {
     this.rig = mapRigFromBones(bones);
     this.bindPose = captureBindPoseFromBones(bones);
+    this.rigNodes = collectRigNodes(this.rig);
+    this.basePose = captureBindPoseFromBones(this.rigNodes);
     this.upperMask = rigMask(this.rig, 'upper');
     this.lowerMask = rigMask(this.rig, 'lower');
     this.comSpring.pos.set(0, 0, 0);
@@ -144,13 +160,36 @@ export class AnimationEngine {
     this.logRigInfo();
   }
 
+  bindMorphTargets(root: Object3D): void {
+    this.eyeMorphs = findEyeMorphTargets(root);
+  }
+
+  enableClipBase(enable: boolean): void {
+    this.useClipBase = enable;
+  }
+
+  usesClipBase(): boolean {
+    return this.useClipBase;
+  }
+
+  syncBasePose(): void {
+    if (!this.useClipBase || !this.basePose) return;
+    this.rigNodes.forEach((node) => {
+      this.basePose?.set(node, {
+        rotation: new Q().copy(node.quaternion),
+        position: new V3().copy(node.position),
+        scale: new V3().copy(node.scale)
+      });
+    });
+  }
+
   setState(next: AvatarState, duration = 0.25): void {
     if (next === this.state) return;
     this.transition = { from: this.state, to: next, t: 0, duration };
   }
 
   setInputs(inputs: AnimatorInputs): void {
-    this.inputs = { ...this.inputs, ...inputs };
+    this.inputs = { ...inputs };
     if (inputs.triggerTwirl) {
       this.twirl = { active: true, t: 0, duration: 1.4 };
       this.setState(AvatarState.Emote, 0.2);
@@ -215,12 +254,14 @@ export class AnimationEngine {
     if (blend.emote > 0 && hasEmote) {
       touched = this.applyEmote(elapsed, delta, blend.emote) || touched;
     }
+    touched = this.applyEyeGaze() || touched;
     return touched;
   }
 
   private applyIdle(time: number, delta: number, weight: number): boolean {
     if (!this.bindPose) return false;
     let touched = false;
+    const pose = this.getPoseMap();
     const { bobAmplitude, bobFrequency, breathScale, breathFrequency, swayAmplitude, swayFrequency } = this.idle;
     const activity = clampScalar(this.inputs.motionEnergy ?? 0, 0, 1);
     const breath = Math.sin(time * Math.PI * 2 * breathFrequency) * breathScale * (0.6 + 0.8 * activity);
@@ -243,13 +284,17 @@ export class AnimationEngine {
     const swayNorm = clampScalar(swayAmplitude > 0 ? com.x / swayAmplitude : 0, -1, 1);
     const headYaw = this.inputs.headYaw ?? 0;
     const headPitch = this.inputs.headPitch ?? 0;
+    const gazeYaw = this.inputs.gazeYaw ?? 0;
+    const gazePitch = this.inputs.gazePitch ?? 0;
+    const headGestureYaw = this.inputs.headGestureYaw ?? 0;
+    const headGesturePitch = this.inputs.headGesturePitch ?? 0;
     const torsoLean = this.inputs.torsoLean ?? 0;
 
     if (this.rig.hips) {
       const roll = -com.x * 0.6 * weight;
       const yaw = lowFreqNoise * 0.6 * weight;
       const pelvisOffset = new V3().copy(this.pelvisSpring.pos).multiplyScalar(weight);
-      applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, yaw, roll), pelvisOffset);
+      applyOffset(this.rig.hips, pose, quatFromEuler(0, yaw, roll), pelvisOffset);
       touched = true;
     }
     if (this.rig.chest) {
@@ -258,7 +303,7 @@ export class AnimationEngine {
       const chestPitch = breath * 0.4 - 0.05 + headPitch * 0.3 * weight;
       applyOffset(
         this.rig.chest,
-        this.bindPose,
+        pose,
         quatFromEuler(chestPitch, lowFreqNoise * 0.5 + headYaw * 0.15 * weight, -tilt),
         undefined,
         new V3(scale, scale, scale)
@@ -267,9 +312,10 @@ export class AnimationEngine {
     }
     if (this.rig.head) {
       const nod = breath * 1.2 + Math.sin(time * 0.6) * 0.05;
-      const tilt = -com.x * 0.35 + lowFreqNoise * 0.35 + headYaw * 0.5 * weight;
-      const pitch = nod + headPitch * 0.7 * weight;
-      applyOffset(this.rig.head, this.bindPose, quatFromEuler(pitch, lowFreqNoise * 0.25 + headYaw * 0.3, tilt));
+      const tilt = -com.x * 0.35 + lowFreqNoise * 0.35 + headYaw * 0.3 * weight;
+      const pitch = nod + headPitch * 0.4 * weight + gazePitch + headGesturePitch;
+      const yaw = lowFreqNoise * 0.25 + headYaw * 0.2 + gazeYaw + headGestureYaw;
+      applyOffset(this.rig.head, pose, quatFromEuler(pitch, yaw, tilt));
       touched = true;
     }
 
@@ -281,6 +327,7 @@ export class AnimationEngine {
 
   private applyFeet(com: Vector3, time: number, _comVel: Vector3, weight: number): boolean {
     if (!this.bindPose) return false;
+    const pose = this.getPoseMap();
     const leftFoot = this.rig.leftFoot;
     const rightFoot = this.rig.rightFoot;
     if (!leftFoot && !rightFoot) return false;
@@ -302,9 +349,9 @@ export class AnimationEngine {
         this.legMetrics.left.lower,
         1
       );
-      applyOffset(leftFoot, this.bindPose, solved.foot);
-      if (this.rig.leftUpperLeg) applyOffset(this.rig.leftUpperLeg, this.bindPose, solved.upper);
-      if (this.rig.leftLowerLeg) applyOffset(this.rig.leftLowerLeg, this.bindPose, solved.lower);
+      applyOffset(leftFoot, pose, solved.foot);
+      if (this.rig.leftUpperLeg) applyOffset(this.rig.leftUpperLeg, pose, solved.upper);
+      if (this.rig.leftLowerLeg) applyOffset(this.rig.leftLowerLeg, pose, solved.lower);
       touched = true;
     }
     if (rightFoot) {
@@ -315,9 +362,9 @@ export class AnimationEngine {
         this.legMetrics.right.lower,
         -1
       );
-      applyOffset(rightFoot, this.bindPose, solved.foot);
-      if (this.rig.rightUpperLeg) applyOffset(this.rig.rightUpperLeg, this.bindPose, solved.upper);
-      if (this.rig.rightLowerLeg) applyOffset(this.rig.rightLowerLeg, this.bindPose, solved.lower);
+      applyOffset(rightFoot, pose, solved.foot);
+      if (this.rig.rightUpperLeg) applyOffset(this.rig.rightUpperLeg, pose, solved.upper);
+      if (this.rig.rightLowerLeg) applyOffset(this.rig.rightLowerLeg, pose, solved.lower);
       touched = true;
     }
     return touched;
@@ -325,12 +372,22 @@ export class AnimationEngine {
 
   private applyArms(com: Vector3, _comVel: Vector3, _lowFreqNoise: number, _delta: number): boolean {
     if (!this.bindPose) return false;
+    const pose = this.getPoseMap();
     let touched = false;
     const swayX = clampScalar(com.x * 0.3, -0.1, 0.1);
     const fwd = clampScalar(com.z * 0.3, -0.1, 0.1);
+    const openness = clampScalar(this.inputs.postureOpenness ?? 0.5, 0, 1);
+    const openShift = (openness - 0.5) * 0.12;
+    const beat = clampScalar(this.inputs.gestureBeat ?? 0, 0, 1);
+    const beatLift = beat * 0.05;
+    const beatFwd = beat * 0.03;
 
-    const leftTarget = this.armTargets.left.clone().add(new V3(swayX - 0.02, 0.0, fwd * 0.4));
-    const rightTarget = this.armTargets.right.clone().add(new V3(swayX + 0.02, 0.0, fwd * 0.4));
+    const leftTarget = this.armTargets.left
+      .clone()
+      .add(new V3(swayX - 0.02 - openShift, beatLift, fwd * 0.4 + beatFwd - openShift * 0.2));
+    const rightTarget = this.armTargets.right
+      .clone()
+      .add(new V3(swayX + 0.02 + openShift, beatLift, fwd * 0.4 + beatFwd - openShift * 0.2));
 
     const lSolve = this.solveArmIK(
       this.getBindPos(this.rig.leftUpperArm),
@@ -348,29 +405,29 @@ export class AnimationEngine {
     );
 
     if (this.rig.leftUpperArm) {
-      applyOffset(this.rig.leftUpperArm, this.bindPose, lSolve.upper);
+      applyOffset(this.rig.leftUpperArm, pose, lSolve.upper);
       touched = true;
     }
     if (this.rig.rightUpperArm) {
-      applyOffset(this.rig.rightUpperArm, this.bindPose, rSolve.upper);
+      applyOffset(this.rig.rightUpperArm, pose, rSolve.upper);
       touched = true;
     }
 
     if (this.rig.leftLowerArm) {
-      applyOffset(this.rig.leftLowerArm, this.bindPose, lSolve.lower);
+      applyOffset(this.rig.leftLowerArm, pose, lSolve.lower);
       touched = true;
     }
     if (this.rig.rightLowerArm) {
-      applyOffset(this.rig.rightLowerArm, this.bindPose, rSolve.lower);
+      applyOffset(this.rig.rightLowerArm, pose, rSolve.lower);
       touched = true;
     }
 
     if (this.rig.leftHand) {
-      applyOffset(this.rig.leftHand, this.bindPose, lSolve.hand);
+      applyOffset(this.rig.leftHand, pose, lSolve.hand);
       touched = true;
     }
     if (this.rig.rightHand) {
-      applyOffset(this.rig.rightHand, this.bindPose, rSolve.hand);
+      applyOffset(this.rig.rightHand, pose, rSolve.hand);
       touched = true;
     }
     return touched;
@@ -378,23 +435,24 @@ export class AnimationEngine {
 
   private applySpineAndClavicle(headYaw: number, headPitch: number, torsoLean: number, weight: number): boolean {
     if (!this.bindPose) return false;
+    const pose = this.getPoseMap();
     let touched = false;
     if (this.rig.spine) {
       const pitch = headPitch * 0.25 * weight + torsoLean * 0.5 * weight - 0.05;
       const yaw = headYaw * 0.12 * weight;
       const roll = -torsoLean * 0.3 * weight;
-      applyOffset(this.rig.spine, this.bindPose, quatFromEuler(pitch, yaw, roll));
+      applyOffset(this.rig.spine, pose, quatFromEuler(pitch, yaw, roll));
       touched = true;
     }
     // Clavicle lift/roll follows arm rest pose to connect shoulders
     const leftLift = clampScalar(-this.leftArm.rest.x - 1.2, 0, 0.4) * weight;
     const rightLift = clampScalar(-this.rightArm.rest.x - 1.2, 0, 0.4) * weight;
     if (this.rig.leftClavicle) {
-      applyOffset(this.rig.leftClavicle, this.bindPose, quatFromEuler(leftLift * 0.6, 0, leftLift * 0.4));
+      applyOffset(this.rig.leftClavicle, pose, quatFromEuler(leftLift * 0.6, 0, leftLift * 0.4));
       touched = true;
     }
     if (this.rig.rightClavicle) {
-      applyOffset(this.rig.rightClavicle, this.bindPose, quatFromEuler(rightLift * 0.6, 0, -rightLift * 0.4));
+      applyOffset(this.rig.rightClavicle, pose, quatFromEuler(rightLift * 0.6, 0, -rightLift * 0.4));
       touched = true;
     }
     return touched;
@@ -436,6 +494,7 @@ export class AnimationEngine {
 
   private applyLocomotion(_time: number, delta: number, weight: number): boolean {
     if (!this.bindPose) return false;
+    const pose = this.getPoseMap();
     let touched = false;
     const dir = clampScalar(this.inputs.velocityZ ?? 0, -1, 1);
     const speed = Math.abs(dir);
@@ -448,41 +507,41 @@ export class AnimationEngine {
 
     if (this.rig.hips) {
       const offset = new V3(0, lift * 0.05, dir * 0.02 * weight);
-      applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, 0, 0), offset);
+      applyOffset(this.rig.hips, pose, quatFromEuler(0, 0, 0), offset);
       touched = true;
     }
     if (this.rig.leftUpperLeg) {
-      applyOffset(this.rig.leftUpperLeg, this.bindPose, quatFromEuler(lift, 0, 0));
+      applyOffset(this.rig.leftUpperLeg, pose, quatFromEuler(lift, 0, 0));
       touched = true;
     }
     if (this.rig.rightUpperLeg) {
-      applyOffset(this.rig.rightUpperLeg, this.bindPose, quatFromEuler(lift2, 0, 0));
+      applyOffset(this.rig.rightUpperLeg, pose, quatFromEuler(lift2, 0, 0));
       touched = true;
     }
     if (this.rig.leftLowerLeg) {
-      applyOffset(this.rig.leftLowerLeg, this.bindPose, quatFromEuler(-Math.abs(lift) * 0.8 - 0.2, 0, 0));
+      applyOffset(this.rig.leftLowerLeg, pose, quatFromEuler(-Math.abs(lift) * 0.8 - 0.2, 0, 0));
       touched = true;
     }
     if (this.rig.rightLowerLeg) {
-      applyOffset(this.rig.rightLowerLeg, this.bindPose, quatFromEuler(-Math.abs(lift2) * 0.8 - 0.2, 0, 0));
+      applyOffset(this.rig.rightLowerLeg, pose, quatFromEuler(-Math.abs(lift2) * 0.8 - 0.2, 0, 0));
       touched = true;
     }
     if (this.rig.leftFoot) {
-      applyOffset(this.rig.leftFoot, this.bindPose, quatFromEuler(-lift * 0.4, this.footBaseYaw, 0));
+      applyOffset(this.rig.leftFoot, pose, quatFromEuler(-lift * 0.4, this.footBaseYaw, 0));
       touched = true;
     }
     if (this.rig.rightFoot) {
-      applyOffset(this.rig.rightFoot, this.bindPose, quatFromEuler(-lift2 * 0.4, -this.footBaseYaw, 0));
+      applyOffset(this.rig.rightFoot, pose, quatFromEuler(-lift2 * 0.4, -this.footBaseYaw, 0));
       touched = true;
     }
     const armSwing = Math.sin(phase + Math.PI) * 0.25 * dir;
     const armSwingOpp = Math.sin(phase) * 0.25 * dir;
     if (this.rig.leftUpperArm) {
-      applyOffset(this.rig.leftUpperArm, this.bindPose, quatFromEuler(-0.3 + armSwing, 0, 0));
+      applyOffset(this.rig.leftUpperArm, pose, quatFromEuler(-0.3 + armSwing, 0, 0));
       touched = true;
     }
     if (this.rig.rightUpperArm) {
-      applyOffset(this.rig.rightUpperArm, this.bindPose, quatFromEuler(-0.3 + armSwingOpp, 0, 0));
+      applyOffset(this.rig.rightUpperArm, pose, quatFromEuler(-0.3 + armSwingOpp, 0, 0));
       touched = true;
     }
     return touched;
@@ -490,13 +549,14 @@ export class AnimationEngine {
 
   private applyEmote(_time: number, delta: number, weight: number): boolean {
     if (!this.bindPose) return false;
+    const pose = this.getPoseMap();
     let touched = false;
     if (this.twirl.active) {
       this.twirl.t += delta;
       const alpha = clampScalar(this.twirl.t / this.twirl.duration, 0, 1);
       const spin = Math.sin(alpha * Math.PI) * Math.PI * 2 * weight;
       if (this.rig.hips) {
-        applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, spin, 0));
+        applyOffset(this.rig.hips, pose, quatFromEuler(0, spin, 0));
         touched = true;
       }
       if (alpha >= 1) {
@@ -511,19 +571,19 @@ export class AnimationEngine {
       const tilt = 0.2 * ease * weight;
       const shift = 0.04 * ease * weight;
       if (this.rig.hips) {
-        applyOffset(this.rig.hips, this.bindPose, quatFromEuler(0, 0, tilt), new V3(shift, 0, 0));
+        applyOffset(this.rig.hips, pose, quatFromEuler(0, 0, tilt), new V3(shift, 0, 0));
         touched = true;
       }
       if (this.rig.rightUpperArm) {
-        applyOffset(this.rig.rightUpperArm, this.bindPose, quatFromEuler(-0.8 + 0.2 * ease, -0.6, 0.5));
+        applyOffset(this.rig.rightUpperArm, pose, quatFromEuler(-0.8 + 0.2 * ease, -0.6, 0.5));
         touched = true;
       }
       if (this.rig.rightLowerArm) {
-        applyOffset(this.rig.rightLowerArm, this.bindPose, quatFromEuler(-0.4, 0.2, 0.3));
+        applyOffset(this.rig.rightLowerArm, pose, quatFromEuler(-0.4, 0.2, 0.3));
         touched = true;
       }
       if (this.rig.rightHand) {
-        applyOffset(this.rig.rightHand, this.bindPose, quatFromEuler(0.1, -0.1, 0.15));
+        applyOffset(this.rig.rightHand, pose, quatFromEuler(0.1, -0.1, 0.15));
         touched = true;
       }
       if (alpha >= 1) {
@@ -627,6 +687,11 @@ export class AnimationEngine {
     return entry ? entry.position.clone() : new V3();
   }
 
+  private getPoseMap(): BindPose {
+    if (this.useClipBase && this.basePose) return this.basePose;
+    return this.bindPose as BindPose;
+  }
+
   private computeLegMetrics(): LegMetrics {
     if (!this.bindPose) return this.legMetrics;
     const getLen = (a?: Object3D, b?: Object3D): number => {
@@ -687,8 +752,34 @@ export class AnimationEngine {
     };
   }
 
+  private applyEyeGaze(): boolean {
+    if (!this.eyeMorphs) return false;
+    const yaw = clampScalar(this.inputs.gazeYaw ?? 0, -MAX_EYE_YAW, MAX_EYE_YAW);
+    const pitch = clampScalar(this.inputs.gazePitch ?? 0, -MAX_EYE_PITCH, MAX_EYE_PITCH);
+    const yawNorm = MAX_EYE_YAW > 0 ? yaw / MAX_EYE_YAW : 0;
+    const pitchNorm = MAX_EYE_PITCH > 0 ? pitch / MAX_EYE_PITCH : 0;
+    const lookLeft = clampScalar(-yawNorm, 0, 1);
+    const lookRight = clampScalar(yawNorm, 0, 1);
+    const lookUp = clampScalar(pitchNorm, 0, 1);
+    const lookDown = clampScalar(-pitchNorm, 0, 1);
+    let touched = false;
+
+    this.eyeMorphs.forEach((morph) => {
+      touched = applyEyeMorph(morph, 'eyeLookInLeft', lookRight) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookOutLeft', lookLeft) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookInRight', lookLeft) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookOutRight', lookRight) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookUpLeft', lookUp) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookUpRight', lookUp) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookDownLeft', lookDown) || touched;
+      touched = applyEyeMorph(morph, 'eyeLookDownRight', lookDown) || touched;
+    });
+    return touched;
+  }
+
   private applyClip(delta: number): boolean {
     if (!this.clip.tracks.length || !this.bindPose) return false;
+    const pose = this.getPoseMap();
     this.clipTime = (this.clipTime + delta) % this.clip.duration;
     let touched = false;
     for (const track of this.clip.tracks) {
@@ -696,12 +787,89 @@ export class AnimationEngine {
       if (!bone) continue;
       const sample = sampleTrack(track, this.clipTime, this.clip.loop);
       if (sample.rotation || sample.position || sample.scale) {
-        applyOffset(bone, this.bindPose, sample.rotation, sample.position, sample.scale);
+        applyOffset(bone, pose, sample.rotation, sample.position, sample.scale);
         touched = true;
       }
     }
     return touched;
   }
+}
+
+type EyeMorphKey =
+  | 'eyeLookUpLeft'
+  | 'eyeLookDownLeft'
+  | 'eyeLookInLeft'
+  | 'eyeLookOutLeft'
+  | 'eyeLookUpRight'
+  | 'eyeLookDownRight'
+  | 'eyeLookInRight'
+  | 'eyeLookOutRight';
+
+type EyeMorph = {
+  influences: number[];
+  indices: Partial<Record<EyeMorphKey, number>>;
+};
+
+type EyeMorphs = EyeMorph[];
+
+const EYE_MORPH_ALIASES: Record<string, EyeMorphKey> = {
+  eyelookupleft: 'eyeLookUpLeft',
+  eyelookupl: 'eyeLookUpLeft',
+  eyelookdownleft: 'eyeLookDownLeft',
+  eyelookdownl: 'eyeLookDownLeft',
+  eyelookinleft: 'eyeLookInLeft',
+  eyelookinl: 'eyeLookInLeft',
+  eyelookoutleft: 'eyeLookOutLeft',
+  eyelookoutl: 'eyeLookOutLeft',
+  eyelookupright: 'eyeLookUpRight',
+  eyelookupr: 'eyeLookUpRight',
+  eyelookdownright: 'eyeLookDownRight',
+  eyelookdownr: 'eyeLookDownRight',
+  eyelookinright: 'eyeLookInRight',
+  eyelookinr: 'eyeLookInRight',
+  eyelookoutright: 'eyeLookOutRight',
+  eyelookoutr: 'eyeLookOutRight'
+};
+
+function collectRigNodes(rig: RigMap): Object3D[] {
+  const set = new Set<Object3D>();
+  Object.values(rig).forEach((node) => {
+    if (node) set.add(node);
+  });
+  return Array.from(set);
+}
+
+function findEyeMorphTargets(root: Object3D): EyeMorphs | null {
+  const targets: EyeMorphs = [];
+  root.traverse((node) => {
+    const mesh = node as {
+      morphTargetDictionary?: Record<string, number>;
+      morphTargetInfluences?: number[];
+    };
+    if (!mesh.morphTargetDictionary || !mesh.morphTargetInfluences) return;
+    const indices: Partial<Record<EyeMorphKey, number>> = {};
+    Object.entries(mesh.morphTargetDictionary).forEach(([name, index]) => {
+      const key = EYE_MORPH_ALIASES[normalizeName(name)];
+      if (key) indices[key] = index;
+    });
+    if (Object.keys(indices).length) {
+      targets.push({ influences: mesh.morphTargetInfluences, indices });
+    }
+  });
+  return targets.length ? targets : null;
+}
+
+function applyEyeMorph(morph: EyeMorph, key: EyeMorphKey, value: number): boolean {
+  const index = morph.indices[key];
+  if (typeof index !== 'number') return false;
+  const clamped = clampScalar(value, 0, 1);
+  if (Math.abs(morph.influences[index] - clamped) < 1e-4) return false;
+  morph.influences[index] = clamped;
+  return true;
+}
+
+function normalizeName(str: string): string {
+  return str.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 }
 
 function sampleTrack(track: PoseTrack, time: number, loop: boolean): {

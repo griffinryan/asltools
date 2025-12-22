@@ -2,16 +2,6 @@ export type Handedness = 'left' | 'right' | 'both' | 'either';
 export type AffectExpectation = 'neutral' | 'question' | 'positive' | 'emphasis';
 export type Sensitivity = 'none' | 'low' | 'high';
 
-export interface VocabularyEntry {
-  id: string;
-  gloss: string;
-  english: string[];
-  category: 'core' | 'noun' | 'verb' | 'modifier' | 'phrase';
-  handedness: Handedness;
-  tags?: string[];
-  notes?: string;
-}
-
 export interface PhraseComponent {
   gloss: string;
   holdMs?: number;
