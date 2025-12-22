@@ -153,8 +153,6 @@ export class RealtimeSession {
       JSON.stringify({
         type: 'session.update',
         session: {
-          type: 'realtime',
-          model: this.model,
           voice: this.voice,
           modalities: ['audio', 'text'],
           input_audio_format: 'pcm16',

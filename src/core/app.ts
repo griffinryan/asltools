@@ -114,7 +114,12 @@ export class App {
     const micPromise = this.realtime?.prepareMic();
     await this.tracker.start();
     if (micPromise) {
-      await micPromise;
+      try {
+        await micPromise;
+      } catch (err) {
+        console.error('Microphone permission denied', err);
+        this.micStatus = 'error';
+      }
     }
     if (this.realtime) {
       if (this.micStatus === 'error') {
