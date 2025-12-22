@@ -1,5 +1,0 @@
-Trait library
-
-Animation cues/phrase cues.
-
-The models like Maya are assembled by combining these traits with different weights

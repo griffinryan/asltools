@@ -1,5 +1,5 @@
 /**
- * Minimal PCM16 (mono, 16k) enqueuing player. Converts to AudioContext sample rate
+ * Minimal PCM16 (mono) enqueuing player. Converts to AudioContext sample rate
  * and schedules buffers back-to-back for low-latency playback.
  */
 export class PcmPlayer {

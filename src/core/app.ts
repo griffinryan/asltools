@@ -11,8 +11,8 @@ import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
 import { MotionEstimator } from './motion';
-import { ConvaiSession, type ConvaiStatus } from './conversation/convai-session';
-import type { EmotionPayload, ProsodyPayload } from './conversation/convai-session';
+import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-session';
+import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
 import type { AnimationPlan } from './conversation/types';
 import { PcmPlayer } from './audio/pcm-player';
 
@@ -59,9 +59,9 @@ export class App {
   private lastSnapshot: ReturnType<PhraseBuilder['snapshot']> | null = null;
   private lastMotion: ReturnType<MotionEstimator['update']> | null = null;
   private llmPending = false;
-  private convai: ConvaiSession | null = null;
+  private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
-  private convaiStatus: ConvaiStatus = 'idle';
+  private realtimeStatus: RealtimeStatus = 'idle';
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -96,7 +96,7 @@ export class App {
     this.rag = new RagHelper();
     this.labels = await this.loadLabels();
     this.startRecognizerWorker(this.tracker.getBuffers());
-    this.setupConvai();
+    this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
 
@@ -112,14 +112,14 @@ export class App {
     if (this.running) return;
 
     await this.tracker.start();
-    if (this.convai) {
+    if (this.realtime) {
       try {
-        await this.convai.start();
+        await this.realtime.start();
       } catch (err) {
-        console.error('Convai failed to start', err);
+        console.error('Realtime failed to start', err);
       }
     } else {
-      console.warn('Convai not configured; skipping audio conversation.');
+      console.warn('Realtime not configured; skipping audio conversation.');
     }
     this.running = true;
     this.lastFrame = performance.now();
@@ -131,7 +131,7 @@ export class App {
     this.running = false;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
-    void this.convai?.stop();
+    void this.realtime?.stop();
     this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.recognizer?.postMessage({ type: 'stop' });
@@ -262,23 +262,24 @@ export class App {
     }
   }
 
-  private setupConvai(): void {
-    const agentId = import.meta.env.VITE_ELEVEN_AGENT_ID;
-    if (!agentId) {
-      console.warn('VITE_ELEVEN_AGENT_ID not set; convai disabled.');
+  private setupRealtime(): void {
+    const apiKey = import.meta.env.VITE_OPENAI_API_KEY;
+    if (!apiKey) {
+      console.warn('VITE_OPENAI_API_KEY not set; realtime disabled.');
       return;
     }
     this.pcm = new PcmPlayer();
     const chatStatusEl = document.getElementById('chatStatus');
-    this.convai = new ConvaiSession({
-      agentId,
-      apiKey: import.meta.env.VITE_ELEVEN_API_KEY,
-      baseUrl: import.meta.env.VITE_ELEVEN_CONVAI_BASE,
-      sampleRate: 16000,
+    this.realtime = new RealtimeSession({
+      apiKey,
+      baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
+      model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
+      voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
+      sampleRate: 24000,
       onStatus: (state) => {
-        this.convaiStatus = state;
+        this.realtimeStatus = state;
         if (chatStatusEl) {
-          chatStatusEl.textContent = `Convai: ${state}`;
+          chatStatusEl.textContent = `Realtime: ${state}`;
           chatStatusEl.dataset.state = state;
         }
         if (state === 'connected') {
@@ -320,7 +321,7 @@ export class App {
         this.lastConversation.latencyMs = performance.now() - started;
       },
       onAudio: (pcm) => {
-        this.pcm?.enqueue(pcm);
+        this.pcm?.enqueue(pcm, 24000);
       }
     });
   }
