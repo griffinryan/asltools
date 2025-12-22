@@ -111,12 +111,20 @@ export class App {
     if (!this.renderer || !this.tracker || !this.videoEl) return;
     if (this.running) return;
 
+    const micPromise = this.realtime?.prepareMic();
     await this.tracker.start();
+    if (micPromise) {
+      await micPromise;
+    }
     if (this.realtime) {
-      try {
-        await this.realtime.start();
-      } catch (err) {
-        console.error('Realtime failed to start', err);
+      if (this.micStatus === 'error') {
+        console.warn('Microphone permission denied; realtime audio disabled.');
+      } else {
+        try {
+          await this.realtime.start();
+        } catch (err) {
+          console.error('Realtime failed to start', err);
+        }
       }
     } else {
       console.warn('Realtime not configured; skipping audio conversation.');
@@ -285,7 +293,9 @@ export class App {
         if (state === 'connected') {
           this.micStatus = 'listening';
         } else if (state === 'connecting') {
-          this.micStatus = 'unavailable';
+          if (this.micStatus !== 'error') {
+            this.micStatus = 'unavailable';
+          }
         } else if (state === 'error') {
           this.micStatus = 'error';
         } else {

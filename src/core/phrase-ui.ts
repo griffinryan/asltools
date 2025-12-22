@@ -253,6 +253,10 @@ export class PhraseUI {
   private renderTranscript(extras?: UIExtras): void {
     if (!this.transcriptEl) return;
     const t = extras?.transcript;
+    if (extras?.micStatus === 'error') {
+      this.transcriptEl.textContent = 'Microphone permission required.';
+      return;
+    }
     if (!t || !t.text) {
       this.transcriptEl.textContent = 'No transcript yet.';
       return;
@@ -329,8 +333,12 @@ export class PhraseUI {
   private renderChat(extras?: UIExtras): void {
     if (!this.chatUserEl || !this.chatBotEl || !this.chatMetaEl) return;
     const t = extras?.transcript;
-    const userText = t?.text ? t.text : 'Waiting for speech…';
-    this.chatUserEl.textContent = t?.isFinal ? userText : `${userText} …`;
+    if (extras?.micStatus === 'error') {
+      this.chatUserEl.textContent = 'Microphone permission required.';
+    } else {
+      const userText = t?.text ? t.text : 'Waiting for speech…';
+      this.chatUserEl.textContent = t?.isFinal ? userText : `${userText} …`;
+    }
 
     const llm = extras?.llm;
     if (!llm) {

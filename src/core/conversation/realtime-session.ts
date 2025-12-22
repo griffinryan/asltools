@@ -78,6 +78,10 @@ export class RealtimeSession {
     await this.openWebSocket();
   }
 
+  async prepareMic(): Promise<void> {
+    await this.startMic();
+  }
+
   async stop(): Promise<void> {
     this.closing = true;
     this.readyForAudio = false;
