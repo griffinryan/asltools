@@ -1,28 +1,4 @@
-import type { PhraseDefinition, VocabularyEntry } from './schema';
-
-export const sampleVocabulary: VocabularyEntry[] = [
-  {
-    id: 'hello',
-    gloss: 'HELLO',
-    english: ['hello', 'hi'],
-    category: 'core',
-    handedness: 'either'
-  },
-  {
-    id: 'thank-you',
-    gloss: 'THANK-YOU',
-    english: ['thank you', 'thanks'],
-    category: 'core',
-    handedness: 'either'
-  },
-  {
-    id: 'what',
-    gloss: 'WHAT',
-    english: ['what'],
-    category: 'core',
-    handedness: 'either'
-  }
-];
+import type { PhraseDefinition } from './schema';
 
 export const samplePhrases: PhraseDefinition[] = [
   {

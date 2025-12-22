@@ -7,7 +7,7 @@ Target: web-delivered, 60 FPS ASL perception stack with guardrail-first PhraseBu
 - WebGL2 HUD/renderer showing live landmarks, perf metrics, SAB availability, and tracker state.
 - ONNX recognizer worker (onnxruntime-web) with adaptive cadence, per-modality quality, and synthetic fallback.
 - PhraseBuilder with temporal windows, affect/audio weighting, hand-drop finalization, and guardrail rationales surfaced in the UI.
-- SpeechCapture bias via Web Speech API; motion estimator from pose world landmarks; RagHelper glossary/context for top glosses.
+- OpenAI Realtime websocket mic streaming (PCM16) for two-way speech; motion estimator from pose world landmarks; RagHelper glossary/context for top glosses.
 - Full How2Sign training/export pipeline (contrastive encoder + classifier logits + retrieval index) emitting `public/models/*` assets.
 
 ## MediaPipe practices (kept)

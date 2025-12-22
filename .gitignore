@@ -8,3 +8,7 @@ artifacts/
 model/.venv/
 model/artifacts/
 public/models/
+
+# API stuff
+.env.local
+.env

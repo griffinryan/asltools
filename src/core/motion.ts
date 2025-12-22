@@ -7,6 +7,8 @@ export interface MotionSnapshot {
   torsoLeanDeg: number;
   motionEnergy: number;
   visibilityOk: boolean;
+  velocityZ: number;
+  velocityX: number;
 }
 
 interface Point {
@@ -27,6 +29,7 @@ export class MotionEstimator {
     rw: { x: 0, y: 0, z: 0, valid: false },
     at: null
   };
+  private prevHip: { x: number; z: number; at: number | null } = { x: 0, z: 0, at: null };
 
   constructor(private buffers: TrackerBuffers) {}
 
@@ -63,13 +66,16 @@ export class MotionEstimator {
       : 0;
 
     const motionEnergy = this.computeEnergy(now, nose, lWrist, rWrist);
+    const { velocityZ, velocityX } = this.estimateVelocity(now, hipMid);
 
     return {
       headTiltDeg,
       headTurnDeg,
       torsoLeanDeg,
       motionEnergy,
-      visibilityOk
+      visibilityOk,
+      velocityZ,
+      velocityX
     };
   }
 
@@ -87,6 +93,24 @@ export class MotionEstimator {
     // Normalize a bit: typical small motions ~0.01, fast ~0.1; scale accordingly.
     const energy = (headV + lwV + rwV) / 3;
     return Math.max(0, Math.min(1, energy * 10)); // heuristic scaling
+  }
+
+  private estimateVelocity(now: number, hip: Point): { velocityZ: number; velocityX: number } {
+    const prevAt = this.prevHip.at;
+    if (!hip.valid || prevAt === null) {
+      this.prevHip = { x: hip.x, z: hip.z, at: now };
+      return { velocityZ: 0, velocityX: 0 };
+    }
+    const dt = Math.max(1, now - prevAt);
+    const vx = (hip.x - this.prevHip.x) / dt;
+    const vz = (hip.z - this.prevHip.z) / dt;
+    this.prevHip = { x: hip.x, z: hip.z, at: now };
+    // Normalize: typical idle drift ~0.001; scale to -1..1
+    const scale = 120; // heuristic
+    return {
+      velocityZ: Math.max(-1, Math.min(1, vz * scale)),
+      velocityX: Math.max(-1, Math.min(1, vx * scale))
+    };
   }
 
   private worldPoint(index: number): Point {

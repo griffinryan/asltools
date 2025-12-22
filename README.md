@@ -6,7 +6,7 @@ Guardrail-first ASL perception and response stack. GPU MediaPipe tracking feeds 
 - GPU-backed MediaPipe Tasks tracker (hands, face, pose) with SharedArrayBuffer packing and a WebGL2 renderer/HUD running at interactive rates.
 - Recognizer worker normalizes landmark windows, runs ONNX (`how2sign.onnx`) or synthetic fallback, and emits gloss hypotheses with per-modality quality + latency.
 - PhraseBuilder fuses gloss stream, hand presence, affect, motion, and speech bias; finalizes phrases on hand drop with hysteresis and guardrail rationales.
-- SpeechCapture biases recognition via Web Speech API transcripts; RagHelper surfaces glossary/context for top glosses.
+- OpenAI Realtime websocket mic bridge for two-way speech (PCM16 streaming + transcripts); RagHelper surfaces glossary/context for top glosses.
 - Full training/export pipeline for How2Sign (contrastive encoder + classifier logits + index) under `model/`, emitting web-ready assets in `public/models/`.
 
 ## System architecture
@@ -28,6 +28,12 @@ Camera → MediaPipe Tasks → `LandmarkBuffer` (SAB) → {WebGL HUD, recognizer
 - Preview build: `npm run preview`
 
 Models are served from `public/models/` by default (`how2sign.onnx`, `how2sign-labels.txt`, `how2sign-encoder.onnx`, `how2sign_index/...`). Enable COOP/COEP headers (or equivalent `<meta>` during local dev) to unlock SharedArrayBuffer; see `src/lib/coop-coep.ts`.
+
+## Realtime audio config
+- `VITE_OPENAI_API_KEY` (required): OpenAI API key with Realtime access.
+- `VITE_OPENAI_REALTIME_MODEL` (optional): defaults to `gpt-realtime`.
+- `VITE_OPENAI_REALTIME_VOICE` (optional): defaults to `shimmer`.
+- `VITE_OPENAI_REALTIME_URL` (optional): full websocket URL override for the Realtime endpoint.
 
 ## Training pipeline
 - Everything lives under `model/` and is Apple Silicon-friendly (TensorFlow Metal + CPU fallbacks). See `model/README.md` for the full walkthrough.
