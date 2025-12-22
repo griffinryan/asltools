@@ -13,7 +13,7 @@ async function boot() {
   stopBtn?.addEventListener('click', () => app.stop());
 
   // Expose for quick debugging
-  (window as any).aslApp = app;
+  (window as any).app = app;
 }
 
 boot().catch((err) => {

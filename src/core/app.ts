@@ -6,19 +6,12 @@ import type { Tracker } from '../tracking/tracker';
 import type { ThreeAvatarRenderer, AvatarStatus } from '../rendering/avatar-three';
 import { AnimationEngine } from '../animation/engine';
 import { AnimationDirector } from '../animation/director';
-import type { RecognizerOutboundMessage } from '../recognition/types';
-import { RagHelper } from '../recognition/rag';
-import { PhraseBuilder } from './phrase-builder';
-import { PhraseUI } from './phrase-ui';
+import { StatusUI, type InteractionMode } from './status-ui';
 import { MotionEstimator } from './motion';
 import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-session';
 import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
 import type { AnimationPlan } from './conversation/types';
 import { PcmPlayer } from './audio/pcm-player';
-
-const MODEL_URL = '/models/how2sign.onnx';
-const LABELS_URL = '/models/how2sign-labels.txt';
-const DEFAULT_LABELS = ['HELLO', 'FRIEND', 'THANK-YOU', 'WHAT', 'PLEASE', 'YES', 'NO'];
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
@@ -28,16 +21,9 @@ export class App {
   private renderer: BasicRenderer | null = null;
   private hud: HUD | null = null;
   private tracker: Tracker | null = null;
-  private phraseBuilder: PhraseBuilder | null = null;
-  private phraseUI: PhraseUI | null = null;
-  private recognizer: Worker | null = null;
+  private statusUI: StatusUI | null = null;
   private avatarCanvas: HTMLCanvasElement | null = null;
   private avatarRenderer: ThreeAvatarRenderer | null = null;
-  private lastLatencyMs: number | null = null;
-  private rag: RagHelper | null = null;
-  private ragContext: { title: string; body: string } | null = null;
-  private lastGlossId: string | null = null;
-  private labels: string[] = DEFAULT_LABELS;
   private transcript: TranscriptUpdate | null = null;
   private micStatus: 'off' | 'listening' | 'unavailable' | 'error' = 'unavailable';
   private motion: MotionEstimator | null = null;
@@ -56,8 +42,6 @@ export class App {
         latencyMs: number;
       }
     | null = null;
-  private lastSnapshot: ReturnType<PhraseBuilder['snapshot']> | null = null;
-  private lastMotion: ReturnType<MotionEstimator['update']> | null = null;
   private llmPending = false;
   private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
@@ -91,11 +75,7 @@ export class App {
       sabEl: document.getElementById('sab'),
       trackerStateEl: document.getElementById('trackerState')
     });
-    this.phraseBuilder = new PhraseBuilder();
-    this.phraseUI = new PhraseUI();
-    this.rag = new RagHelper();
-    this.labels = await this.loadLabels();
-    this.startRecognizerWorker(this.tracker.getBuffers());
+    this.statusUI = new StatusUI();
     this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
@@ -147,7 +127,6 @@ export class App {
     void this.realtime?.stop();
     this.pcm?.stop();
     this.hud?.setTrackerState('idle');
-    this.recognizer?.postMessage({ type: 'stop' });
     this.llmPending = false;
     this.lastConversation = null;
   }
@@ -172,33 +151,19 @@ export class App {
       this.hud.setTrackerState('warming up');
     }
 
-    if (this.phraseBuilder && this.phraseUI) {
+    if (this.statusUI) {
       const presence = this.tracker.getPresence();
       const affect = this.tracker.getAffect();
       const motion = this.motion ? this.motion.update(timestamp) : null;
       if (this.animationDirector) {
         this.animationDirector.setGazeFromTracking(motion);
       }
-      this.phraseBuilder.updateContext(timestamp, {
-        handsPresent: presence.handsPresent,
-        affect,
-        audioBias: this.buildAudioBias()
-      });
-      const snapshot = this.phraseBuilder.snapshot(timestamp);
-      this.lastSnapshot = snapshot;
-      if (motion) {
-        this.lastMotion = motion;
-      }
-      this.maybeUpdateContext(snapshot);
-      this.phraseUI.render(
-        snapshot,
-        this.lastLatencyMs ?? undefined,
-        this.ragContext ?? undefined,
+      this.statusUI.render(
+        { presence, affect, motion },
         {
           transcript: this.transcript,
           micStatus: this.micStatus,
-          mode: presence.handsPresent ? 'asl+audio' : 'audio-only',
-          motion,
+          mode: this.getInteractionMode(),
           llm: this.lastConversation
             ? {
                 pending: this.llmPending,
@@ -213,67 +178,10 @@ export class App {
             : { pending: this.llmPending }
         }
       );
-      this.maybeLogPayload(timestamp, snapshot, presence, affect ?? undefined, motion ?? undefined);
+      this.maybeLogPayload(timestamp, presence, affect ?? undefined, motion ?? undefined);
     }
     this.rafId = requestAnimationFrame(this.frame);
   };
-
-  private maybeUpdateContext(snapshot: ReturnType<PhraseBuilder['snapshot']>): void {
-    if (!this.rag) return;
-    const top = snapshot.topGlosses[0];
-    if (!top) return;
-    if (top.id === this.lastGlossId) return;
-    this.lastGlossId = top.id;
-    void this.rag.lookup(top.id).then((res) => {
-      if (!res) {
-        this.ragContext = null;
-        return;
-      }
-      const example = res.entry.examples?.[0] ?? '';
-      const notes = res.entry.notes ?? '';
-      const body = [res.entry.english.join(', '), notes, example].filter(Boolean).join(' • ');
-      this.ragContext = { title: res.entry.gloss, body };
-    });
-  }
-
-  private startRecognizerWorker(buffers: ReturnType<Tracker['getBuffers']>): void {
-    const workerUrl = new URL('../recognition/asl-recognizer.worker.ts', import.meta.url);
-    this.recognizer = new Worker(workerUrl, { type: 'module' });
-    this.recognizer.addEventListener('message', (event: MessageEvent<RecognizerOutboundMessage>) => {
-      if (event.data.type === 'hypotheses' && this.phraseBuilder) {
-        this.phraseBuilder.ingest(event.data.at, event.data.hypotheses);
-        if (event.data.hypotheses[0]) {
-          this.lastLatencyMs = event.data.hypotheses[0].latencyMs;
-        }
-      }
-    });
-    this.recognizer.postMessage({
-      type: 'init',
-      buffers,
-      config: {
-        maxHz: 18,
-        minConfidence: 0.45,
-        modelUrl: MODEL_URL,
-        labels: this.labels
-      }
-    });
-  }
-
-  private async loadLabels(): Promise<string[]> {
-    try {
-      const res = await fetch(LABELS_URL);
-      if (!res.ok) throw new Error(`Failed to load labels: ${res.status}`);
-      const text = await res.text();
-      const lines = text
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean);
-      return lines.length ? lines : DEFAULT_LABELS;
-    } catch (err) {
-      console.warn('Falling back to default labels', err);
-      return DEFAULT_LABELS;
-    }
-  }
 
   private setupRealtime(): void {
     const apiKey = import.meta.env.VITE_OPENAI_API_KEY;
@@ -405,23 +313,14 @@ export class App {
     el.dataset.state = state;
   }
 
-  private buildAudioBias() {
-    if (!this.transcript || !this.transcript.text) return undefined;
-    const keywords = Array.from(
-      new Set(
-        this.transcript.text
-          .split(/\s+/)
-          .map((w) => w.replace(/[^a-zA-Z]/g, '').toUpperCase())
-          .filter((w) => w.length > 2)
-      )
-    ).slice(0, 8);
-    const confidence = Math.min(1, Math.max(0, this.transcript.confidence || 0.5));
-    return { keywords, confidence };
+  private getInteractionMode(): InteractionMode {
+    if (this.micStatus === 'listening') return 'audio+vision';
+    if (this.micStatus === 'off' || this.micStatus === 'error') return 'vision-only';
+    return 'vision-only';
   }
 
   private maybeLogPayload(
     now: number,
-    snapshot: ReturnType<PhraseBuilder['snapshot']>,
     presence: ReturnType<NonNullable<App['tracker']>['getPresence']>,
     affect?: ReturnType<NonNullable<App['tracker']>['getAffect']> | undefined,
     motion?: ReturnType<MotionEstimator['update']> | undefined
@@ -429,16 +328,11 @@ export class App {
     if (now - this.lastPayloadLog < 750) return;
     this.lastPayloadLog = now;
     const payload = {
-      mode: presence.handsPresent ? 'asl+audio' : 'audio-only',
+      mode: this.getInteractionMode(),
+      presence,
       affect,
       motion,
-      content: {
-        finalizedPhrase: snapshot.finalized?.title ?? null,
-        phrases: snapshot.phrases.map((p) => ({ id: p.id, state: p.state, confidence: p.confidence })),
-        glosses: snapshot.topGlosses.slice(0, 3)
-      },
       transcript: this.transcript ?? null,
-      safety: snapshot.guardrail,
       llm: {
         pending: this.llmPending,
         response: this.lastConversation?.response ?? null

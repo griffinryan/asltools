@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ASL Tools</title>
+    <title>Realtime Vision Tools</title>
     <link rel="preload" href="/avatars/anime_girl.glb" as="fetch" type="model/gltf-binary" crossorigin="anonymous" />
     <style>
       :root {
@@ -164,7 +164,7 @@
         border: 1px dashed rgba(255,255,255,0.12);
         background: rgba(255,255,255,0.02);
       }
-      #phrasePanel {
+      #perceptionPanel {
         margin-top: 12px;
         padding: 16px;
         border: 1px solid rgba(255,255,255,0.06);
@@ -193,139 +193,25 @@
         border: 1px solid rgba(80,190,255,0.2);
         color: #cde8ff;
       }
-      #glossList, #phraseList {
-        display: grid;
-        gap: 10px;
-      }
-      #ragContext {
-        margin-top: 12px;
-        padding: 12px;
-        border: 1px solid rgba(255,255,255,0.06);
-        border-radius: 10px;
-        background: rgba(255,255,255,0.03);
-        min-height: 64px;
-        font-size: 13px;
-        line-height: 1.45;
-      }
-      .ctx-title {
-        font-weight: 700;
-        margin-bottom: 4px;
-      }
-      .ctx-body {
-        opacity: 0.85;
-      }
-      .gloss {
-        padding: 10px 12px;
-        border: 1px solid rgba(255,255,255,0.06);
-        border-radius: 10px;
-        background: rgba(255,255,255,0.02);
-        display: grid;
-        gap: 4px;
-      }
-      .gloss-label {
-        font-weight: 700;
-        margin-bottom: 6px;
-        letter-spacing: 0.02em;
-      }
-      .gloss-meta {
-        font-size: 12px;
-        opacity: 0.8;
-        margin-top: 6px;
-      }
-      .quality {
-        display: flex;
-        gap: 6px;
-        font-size: 11px;
-        opacity: 0.85;
-        flex-wrap: wrap;
-      }
-      .quality .badge {
-        background: rgba(255,255,255,0.05);
-        border-color: rgba(255,255,255,0.1);
-      }
-      .phrase {
-        margin-bottom: 12px;
-        padding: 10px 12px;
-        border: 1px solid rgba(255,255,255,0.06);
-        border-radius: 10px;
-        background: rgba(255,255,255,0.02);
-      }
-      .phrase-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-      }
-      .phrase h3 {
-        margin: 0;
-        font-size: 14px;
-        letter-spacing: 0.01em;
-      }
-      .phrase .status {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-        opacity: 0.85;
-      }
-      .bar {
-        height: 8px;
-        border-radius: 999px;
-        background: rgba(255,255,255,0.08);
-        overflow: hidden;
-        margin-top: 6px;
-      }
-      .bar span {
-        display: block;
-        height: 100%;
-        width: 0%;
-        border-radius: 999px;
-        transition: width 0.15s ease;
-      }
-      .status[data-state="idle"] { color: #8aa0b7; }
-      .status[data-state="holding"] { color: #ffd447; }
-      .status[data-state="complete"] { color: #6fffc1; }
-      .status[data-state="finalized"] { color: #6fffc1; }
-      .status[data-state="muted"] { color: #f16a6a; }
-      .components {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 8px;
-      }
-      .recognition-grid {
+      .perception-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
         gap: 14px;
       }
-      #streamPanel, #builderPanel {
+      .perception-card {
         border: 1px solid rgba(255,255,255,0.06);
         border-radius: 10px;
         padding: 12px;
         background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
       }
-      #builderPanel header {
+      .perception-title {
+        font-weight: 600;
+        margin: 8px 0 6px 0;
+      }
+      .presence-row {
         display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 8px;
-      }
-      .finalized {
-        padding: 8px;
-        border-radius: 8px;
-        background: rgba(111, 255, 193, 0.08);
-        border: 1px solid rgba(111, 255, 193, 0.4);
-        margin-bottom: 10px;
-      }
-      .rationale {
-        font-size: 11px;
-        color: #9ab;
-        margin-top: 6px;
-      }
-      .affect {
-        display: flex;
+        flex-wrap: wrap;
         gap: 8px;
-        align-items: center;
-        font-size: 12px;
         margin-bottom: 6px;
       }
       #transcriptPreview {
@@ -374,7 +260,7 @@
   <body>
     <header>
       <div>
-        <div style="font-size: 14px; opacity: 0.7;">ASL Tools</div>
+        <div style="font-size: 14px; opacity: 0.7;">Realtime Vision Tools</div>
         <div style="font-size: 20px; font-weight: 700;">Realtime Visual Stack</div>
       </div>
       <div class="controls">
@@ -424,53 +310,39 @@
           </div>
           <div class="chat-meta" id="chatMeta">LLM: idle</div>
         </section>
-        <section id="phrasePanel">
+        <section id="perceptionPanel">
           <div class="section-title">
-            <span>ASL Recognition</span>
-            <span id="recognizerLatency" class="badge">– ms</span>
+            <span>Perception</span>
+            <span id="modeBadge" class="badge">Mode: vision-only</span>
           </div>
           <div style="margin-bottom: 10px; font-size: 12px; opacity: 0.8;">
-            Streaming gloss + phrase matches with guardrails, affect, and hand-drop finalization.
+            Live presence, affect, and motion signals alongside audio + LLM status.
           </div>
-          <div class="recognition-grid">
-            <div id="streamPanel">
-              <div style="font-weight: 600; margin: 6px 0 6px 0;">Gloss stream</div>
-              <div id="glossList"></div>
-              <div style="font-weight: 600; margin: 14px 0 6px 0;">Context</div>
-              <div id="ragContext">Awaiting detection…</div>
-            </div>
-            <div id="builderPanel">
-              <header>
-                <div style="font-weight: 600;">Phrase Builder</div>
-                <div id="handPresence" class="badge">Hands: unknown</div>
-              </header>
-              <div style="display:flex; gap:8px; flex-wrap: wrap; margin-bottom: 6px;">
-                <span id="modeBadge" class="badge">Mode: asl+audio</span>
-                <span id="micBadge" class="badge">Mic: off</span>
+          <div class="perception-grid">
+            <div class="perception-card">
+              <div class="perception-title">Presence</div>
+              <div class="presence-row">
+                <span id="presenceHands" class="badge">Hands: unknown</span>
+                <span id="presenceFace" class="badge">Face: unknown</span>
+                <span id="presencePose" class="badge">Pose: unknown</span>
               </div>
-              <div class="affect">
-                <span class="badge" id="affectBadge">Affect: neutral</span>
-                <span id="guardrailBadge" class="badge">Guardrail: clear</span>
-              </div>
-              <div style="margin-bottom:8px;">
-              <div style="font-weight:600; margin-bottom:4px;">Transcript</div>
-              <div id="transcriptPreview">No transcript yet.</div>
-            </div>
-            <div style="margin-bottom:8px;">
-              <div style="font-weight:600; margin-bottom:4px;">Affect & motion</div>
+              <div class="perception-title">Affect</div>
+              <div id="affectBadge" class="badge">Affect: n/a</div>
+              <div class="perception-title">Motion</div>
               <div id="motionPanel">No pose data yet.</div>
             </div>
-            <div style="margin-bottom:8px;">
-              <div style="font-weight:600; margin-bottom:4px;">LLM response + cues</div>
+            <div class="perception-card">
+              <div class="perception-title">Audio</div>
+              <div style="display:flex; gap:8px; flex-wrap: wrap; margin-bottom: 6px;">
+                <span id="micBadge" class="badge">Mic: off</span>
+              </div>
+              <div class="perception-title">Transcript</div>
+              <div id="transcriptPreview">No transcript yet.</div>
+              <div class="perception-title">LLM response + cues</div>
               <div id="llmReply">Not requested yet.</div>
               <div id="llmMeta"></div>
               <div id="llmCues">No cues yet.</div>
             </div>
-            <div id="finalizedPhrase" class="finalized" style="display:none;"></div>
-            <div style="font-weight: 600; margin: 10px 0 6px 0;">Phrases</div>
-            <div id="phraseList"></div>
-            <div id="guardrailLog" class="rationale"></div>
-          </div>
           </div>
         </section>
       </section>
