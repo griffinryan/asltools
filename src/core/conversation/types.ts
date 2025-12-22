@@ -25,9 +25,7 @@ export interface ConversationObservation {
   isFinal: boolean;
   affect?: ConversationAffect | null;
   motion?: ConversationMotion | null;
-  mode: 'asl+audio' | 'audio-only';
-  guardrailMuted?: boolean;
-  guardrailReasons?: string[];
+  mode: 'audio+vision' | 'vision-only' | 'audio-only';
   latencyBudgetMs?: number;
   contextWindow?: ConversationContextTurn[];
 }

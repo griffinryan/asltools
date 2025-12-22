@@ -1,14 +1,12 @@
 # Roadmap
 
-Target: web-delivered, 60 FPS ASL perception stack with guardrail-first PhraseBuilder output that feeds both OpenAI-compatible responses and an AvatarEngine driven by the same landmarks/glosses.
+Target: web-delivered, 60 FPS visual context stack that blends MediaPipe tracking with object + scene signals to feed OpenAI-compatible conversation and an avatar layer.
 
 ## Current foundation
-- MediaPipe Tasks tracker (GPU) streaming pose/hand/face into a SharedArrayBuffer via `LandmarkBuffer`, surfaced to both renderer and recognizer worker.
+- MediaPipe Tasks tracker (GPU) streaming pose/hand/face into a SharedArrayBuffer via `LandmarkBuffer`, surfaced to the renderer and motion estimator.
 - WebGL2 HUD/renderer showing live landmarks, perf metrics, SAB availability, and tracker state.
-- ONNX recognizer worker (onnxruntime-web) with adaptive cadence, per-modality quality, and synthetic fallback.
-- PhraseBuilder with temporal windows, affect/audio weighting, hand-drop finalization, and guardrail rationales surfaced in the UI.
-- OpenAI Realtime websocket mic streaming (PCM16) for two-way speech; motion estimator from pose world landmarks; RagHelper glossary/context for top glosses.
-- Full How2Sign training/export pipeline (contrastive encoder + classifier logits + retrieval index) emitting `public/models/*` assets.
+- OpenAI Realtime websocket mic streaming (PCM16) for two-way speech with transcript + reply UI.
+- Motion estimator from pose world landmarks; avatar preview hooks for animation/gesture cues.
 
 ## MediaPipe practices (kept)
 - Prefer MediaPipe Tasks (`HandLandmarker`, `PoseLandmarker`, `FaceLandmarker`) with GPU delegates and SIMD; keep Holistic as a fallback only if synchronization across modalities regresses.
@@ -17,38 +15,37 @@ Target: web-delivered, 60 FPS ASL perception stack with guardrail-first PhraseBu
 
 ## Forward blueprint
 - Tracking layer: unified `Tracker` interface to allow future Holistic/WebGPU/WebWorker experiments; keep SAB-first with structured clone fallback.
-- Recognition: ONNX-first worker with RAG hooks and explicit payload schema for downstream responders; add health checks and restart on failure.
-- Guardrails: richer phrase metadata (handedness, facial cues, sensitivity), multi-modal agreement, hysteresis, and “muted/needs-confirmation” states surfaced to UI/API payloads.
-- Response bridge: metatagged prompt schema (gloss history, confidence, safety, context, affect/motion) for OpenAI-compatible APIs; clear abstain/redaction paths.
-- AvatarEngine: OpenPose/GLTF target builder consuming PhraseBuilder/RAG output; easing/dwell tuned to phrase cadence; safety-aware fallback animations.
-- Tooling: record/replay harness, regression clips, and perf dashboards; Vitest for math/guardrail/unit coverage; accessibility/keyboard-first UI polish.
+- Visual context: MediaPipe object detection or segmentation at a lower cadence; fuse with pose/face/hand presence for lightweight scene understanding.
+- Emotion/intent inference: combine pose-derived motion energy, head orientation, face blendshape/expressiveness, and audio prosody; keep signal confidence explicit.
+- Response bridge: metatagged prompt schema (presence, motion, affect, object labels, scene cues) for OpenAI-compatible APIs; clear abstain/redaction paths.
+- AvatarEngine: drive gaze/posture/gesture plans from the same visual signals and LLM responses; safety-aware fallback animations.
+- Tooling: record/replay harness, regression clips, and perf dashboards; Vitest for math/unit coverage; accessibility/keyboard-first UI polish.
 
 ## Phases
-1) Guardrail + payload hardening
-   - Expand vocabulary/phrase metadata (handedness, affect requirements, safety sensitivity).
-   - Add PhraseBuilder unit tests, regression fixtures, and payload snapshots; expose guardrail state cleanly for downstream consumers.
-   - Improve motion/affect signals and tune hysteresis/cooloff defaults for noisy environments.
-2) API/responder bridge
-   - Define metatagged prompt schema + client stub for OpenAI-compatible calls; stream payloads via fetch/Server-Sent Events.
-   - Surface responder latency/errors in the HUD; add redaction/abstain states to the UI and payloads.
-3) AvatarEngine + animation stack
-   - Generate OpenPose/GLTF targets from PhraseBuilder events with timed easing; map affect/mouth cues to blend shapes.
-   - Keep timing aligned with recognizer windows and responder text for lip/hand sync; profile off-main-thread delivery.
-4) Recording/replay + perf harness
-   - Add record/replay of SAB streams and hypotheses for deterministic debugging; ship sample clips.
-   - Perf dashboards (fps, latency histograms, dropped frames) and watchdogs for tracker/worker health.
-5) Data/model expansion
-   - Add ASL Citizen/custom capture ingestion; quantized exports; regression index for RAG/SignX.
-   - Explore additional modalities (object context, segmentation) at lower cadence and fuse into guardrails.
+1) Visual payload schema + instrumentation
+   - Define metatagged prompt schema for OpenAI-compatible calls (presence, motion, affect, object labels, scene cues).
+   - Add payload logging + snapshot fixtures for deterministic inspection.
+2) Object + scene signals
+   - Add a lower-frequency object detector or segmenter; map detections into a stable, debounced signal stream.
+   - Fuse with hand/pose proximity to express intent (e.g., “holding can” vs “can in background”).
+3) Emotion + engagement inference
+   - Calibrate pose motion energy, head orientation, gaze proxy, and face signals into a lightweight engagement score.
+   - Expose confidence + “unknown” states to avoid overclaiming.
+4) AvatarEngine + animation stack
+   - Drive gaze/posture/gesture plans from visual signals + LLM responses; tune easing and timing.
+   - Surface safety/abstain behaviors in the avatar output.
+5) Recording/replay + perf harness
+   - Record/replay of SAB streams for deterministic debugging; ship sample clips.
+   - Perf dashboards (fps, latency histograms, dropped frames) and watchdogs for tracker health.
 6) Productization
    - OAuth/session flow for protected endpoints; rate limits and privacy toggles.
    - Accessibility/localization polish; PWA + hosting guidance with COOP/COEP.
 
 ## Immediate next steps
-- Lock the payload schema that combines gloss/phrase stream, guardrail state, affect/motion, transcript, and context for both responder and AvatarEngine.
-- Add PhraseBuilder/guardrail unit tests and snapshot fixtures; tune affect/audio weighting defaults with recorded clips.
+- Lock the payload schema that combines presence, affect/motion, transcript, and visual context for responder + avatar.
+- Prototype MediaPipe object detection or segmentation in a low-frequency worker; log detections with confidence + persistence.
 - Wire responder stub (OpenAI-compatible) and surface latency/errors in the HUD + console payloads.
-- Prototype AvatarEngine target builder interface that consumes PhraseBuilder events and RAG context.
+- Prototype avatar target builder interface that consumes the new visual payloads.
 
 ## Risks & mitigations
 - SharedArrayBuffer availability: continue shipping COOP/COEP guidance and keep structured-clone fallback with reduced FPS.
