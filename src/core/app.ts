@@ -6,12 +6,10 @@ import type { Tracker } from '../tracking/tracker';
 import type { ThreeAvatarRenderer, AvatarStatus } from '../rendering/avatar-three';
 import { AnimationEngine } from '../animation/engine';
 import { AnimationDirector } from '../animation/director';
-import { sampleVocabulary } from '../vocab/sample';
 import type { RecognizerOutboundMessage } from '../recognition/types';
 import { RagHelper } from '../recognition/rag';
 import { PhraseBuilder } from './phrase-builder';
 import { PhraseUI } from './phrase-ui';
-import type { TranscriptUpdate } from './speech';
 import { MotionEstimator } from './motion';
 import { ConvaiSession, type ConvaiStatus } from './conversation/convai-session';
 import type { EmotionPayload, ProsodyPayload } from './conversation/convai-session';
@@ -21,6 +19,8 @@ import { PcmPlayer } from './audio/pcm-player';
 const MODEL_URL = '/models/how2sign.onnx';
 const LABELS_URL = '/models/how2sign-labels.txt';
 const DEFAULT_LABELS = ['HELLO', 'FRIEND', 'THANK-YOU', 'WHAT', 'PLEASE', 'YES', 'NO'];
+
+type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
@@ -105,8 +105,6 @@ export class App {
       typeof SharedArrayBuffer !== 'undefined' && crossOriginIsolated
     );
 
-    // Surface initial vocab size to console for now
-    console.info('Vocabulary entries loaded:', sampleVocabulary.length);
   }
 
   async start(): Promise<void> {
@@ -123,16 +121,6 @@ export class App {
     } else {
       console.warn('Convai not configured; skipping audio conversation.');
     }
-    this.recognizer?.postMessage({
-      type: 'init',
-      buffers: this.tracker.getBuffers(),
-      config: {
-        maxHz: 18,
-        minConfidence: 0.45,
-        modelUrl: MODEL_URL,
-        labels: this.labels
-      }
-    });
     this.running = true;
     this.lastFrame = performance.now();
     this.hud?.setTrackerState('running');
