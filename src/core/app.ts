@@ -17,12 +17,14 @@ import { ObjectOverlay } from '../vision/object-overlay';
 import { VisualContextBuilder } from './conversation/visual-context';
 import { MessageStore } from './conversation/message-store';
 import type { AuthState } from './auth';
+import type { LoadingController } from './loading-controller';
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
 export class App {
   private displayName: string;
   private auth: AuthState;
+  private loading: LoadingController | null;
   private videoEl: HTMLVideoElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
   private objectCanvas: HTMLCanvasElement | null = null;
@@ -71,9 +73,10 @@ export class App {
   private lastFrame = performance.now();
   private running = false;
 
-  constructor(options: { displayName: string; auth: AuthState }) {
+  constructor(options: { displayName: string; auth: AuthState; loading?: LoadingController }) {
     this.displayName = options.displayName;
     this.auth = options.auth;
+    this.loading = options.loading ?? null;
   }
 
   async initialize(): Promise<void> {
@@ -118,8 +121,10 @@ export class App {
     this.visualContext = new VisualContextBuilder({ minIntervalMs: 1250, maxObjects: 4 });
     this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
-    this.setupAvatar();
+    const avatarPromise = this.setupAvatar();
     try {
+      this.loading?.updatePhase('memory', 0.15, 'Syncing memory');
+      this.loading?.setDetail('Connecting memory store…');
       this.messageStore = await MessageStore.create(this.auth);
       this.memoryStatus = this.messageStore ? 'connected' : 'offline';
     } catch (err) {
@@ -128,15 +133,37 @@ export class App {
       this.memoryStatus = 'offline';
     }
     await this.loadRecentMemories();
+    this.loading?.completePhase('memory', 'Memory ready');
     this.setSaveStatus('idle');
 
-    await this.objectDetector.initialize();
+    this.loading?.updatePhase('object', 0.2, 'Booting vision models');
+    this.loading?.setDetail('Loading object detector…');
+    const objectPromise = this.objectDetector
+      .initialize()
+      .then(() => {
+        this.loading?.completePhase('object', 'Object detector ready');
+      })
+      .catch((err) => {
+        this.loading?.setDetail('Object detector failed.');
+        throw err;
+      });
 
-    await this.tracker.initialize();
+    this.loading?.updatePhase('tracker', 0.2, 'Requesting camera');
+    this.loading?.setDetail('Requesting camera access…');
+    const trackerPromise = this.tracker
+      .initialize()
+      .then(() => {
+        this.loading?.completePhase('tracker', 'Camera ready');
+      })
+      .catch((err) => {
+        this.loading?.setDetail('Camera permission required.');
+        throw err;
+      });
+
+    await Promise.all([objectPromise, trackerPromise, avatarPromise]);
     this.hud.setSharedArrayBufferStatus(
       typeof SharedArrayBuffer !== 'undefined' && crossOriginIsolated
     );
-
   }
 
   async start(): Promise<void> {
@@ -338,10 +365,12 @@ export class App {
     this.animationDirector.setProsody(prosody);
   }
 
-  private setupAvatar(): void {
-    if (!this.avatarCanvas) return;
+  private setupAvatar(): Promise<void> {
+    if (!this.avatarCanvas) return Promise.resolve();
     const statusEl = document.getElementById('avatarStatus');
-    import('../rendering/avatar-three')
+    this.loading?.updatePhase('avatar', 0.15, 'Loading avatar');
+    this.loading?.setDetail('Preparing avatar renderer…');
+    return import('../rendering/avatar-three')
       .then(({ ThreeAvatarRenderer: Renderer }) => {
         this.animator = new AnimationEngine();
         this.animationDirector = new AnimationDirector();
@@ -359,6 +388,8 @@ export class App {
             return this.animator ? this.animator.update(delta, elapsed) : false;
           }
         });
+        this.loading?.updatePhase('avatar', 0.45, 'Streaming avatar');
+        this.loading?.setDetail('Streaming avatar model…');
         return this.avatarRenderer.load(
           '/avatars/anime_girl.glb',
           (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl)
@@ -384,10 +415,14 @@ export class App {
             this.animator.enableClipBase(true);
           }
         }
+        this.loading?.completePhase('avatar', 'Avatar ready');
+        this.loading?.setDetail('Finalizing interface…');
       })
       .catch((err: unknown) => {
         console.error('Failed to load avatar', err);
         this.updateAvatarStatus('error', statusEl);
+        this.loading?.setDetail('Avatar failed to load.');
+        throw err;
       });
   }
 
