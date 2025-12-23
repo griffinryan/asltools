@@ -210,32 +210,42 @@
         background: linear-gradient(135deg, rgba(154, 215, 255, 0.2), rgba(154, 215, 255, 0.05));
         border-color: rgba(154, 215, 255, 0.6);
       }
+      .button.cta {
+        padding: 9px 14px;
+        border-radius: 12px;
+        font-size: 12px;
+        letter-spacing: 0.14em;
+      }
 
       .oauth-grid {
         display: grid;
         gap: 12px;
       }
-      .auth-tabs {
+      .auth-mode-bar {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 8px;
       }
-      .auth-tab {
-        padding: 10px 12px;
-        border-radius: 12px;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        background: rgba(255, 255, 255, 0.03);
+      .auth-mode {
+        padding: 8px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.01);
         color: var(--muted);
-        font-size: 11px;
-        letter-spacing: 0.18em;
+        font-size: 10px;
+        letter-spacing: 0.2em;
         text-transform: uppercase;
         cursor: pointer;
         transition: all 0.2s ease;
       }
-      .auth-tab[data-active="true"] {
+      .auth-mode[data-active="true"] {
         border-color: rgba(154, 215, 255, 0.6);
         color: #f2f7ff;
-        background: rgba(154, 215, 255, 0.12);
+        background: rgba(154, 215, 255, 0.1);
+      }
+      .auth-panel-window {
+        overflow: hidden;
+        transition: height 0.35s ease;
       }
       .auth-panels {
         display: flex;
@@ -363,45 +373,47 @@
         </section>
         <section class="auth-card">
           <h2>Enter the studio</h2>
-          <p>Choose guest mode, sign in, or create an account to keep memory across sessions.</p>
-          <div class="auth-tabs">
-            <button class="auth-tab" data-auth-tab="guest">Guest</button>
-            <button class="auth-tab" data-auth-tab="signin">Sign in</button>
-            <button class="auth-tab" data-auth-tab="create">Create</button>
+          <p>Pick a path to continue. Accounts keep memory across sessions.</p>
+          <div class="auth-mode-bar">
+            <button class="auth-mode" data-auth-tab="signin">Sign in</button>
+            <button class="auth-mode" data-auth-tab="create">Create account</button>
+            <button class="auth-mode" data-auth-tab="guest">Guest user</button>
           </div>
-          <div class="auth-panels" data-tab="guest">
-            <div class="auth-panel">
-              <div class="input-row">
-                <label for="guestName">Display name</label>
-                <input id="guestName" type="text" placeholder="Guest Operator" maxlength="32" />
+          <div class="auth-panel-window">
+            <div class="auth-panels" data-tab="guest">
+              <div class="auth-panel">
+                <div class="input-row">
+                  <label for="guestName">Display name</label>
+                  <input id="guestName" type="text" placeholder="Guest Operator" maxlength="32" />
+                </div>
+                <button class="button primary cta" id="guestLogin">Continue →</button>
               </div>
-              <button class="button primary" id="guestLogin">Continue as guest</button>
-            </div>
-            <div class="auth-panel">
-              <div class="input-row">
-                <label for="loginEmail">Email</label>
-                <input id="loginEmail" type="email" placeholder="you@studio.ai" />
+              <div class="auth-panel">
+                <div class="input-row">
+                  <label for="loginEmail">Email</label>
+                  <input id="loginEmail" type="email" placeholder="you@studio.ai" />
+                </div>
+                <div class="input-row">
+                  <label for="loginPassword">Password</label>
+                  <input id="loginPassword" type="password" placeholder="••••••••" />
+                </div>
+                <button class="button primary cta" id="loginSubmit">Continue →</button>
               </div>
-              <div class="input-row">
-                <label for="loginPassword">Password</label>
-                <input id="loginPassword" type="password" placeholder="••••••••" />
+              <div class="auth-panel">
+                <div class="input-row">
+                  <label for="registerName">Display name</label>
+                  <input id="registerName" type="text" placeholder="Studio Operator" maxlength="32" />
+                </div>
+                <div class="input-row">
+                  <label for="registerEmail">Email</label>
+                  <input id="registerEmail" type="email" placeholder="you@studio.ai" />
+                </div>
+                <div class="input-row">
+                  <label for="registerPassword">Password</label>
+                  <input id="registerPassword" type="password" placeholder="8+ characters" />
+                </div>
+                <button class="button primary cta" id="registerSubmit">Continue →</button>
               </div>
-              <button class="button primary" id="loginSubmit">Sign in</button>
-            </div>
-            <div class="auth-panel">
-              <div class="input-row">
-                <label for="registerName">Display name</label>
-                <input id="registerName" type="text" placeholder="Studio Operator" maxlength="32" />
-              </div>
-              <div class="input-row">
-                <label for="registerEmail">Email</label>
-                <input id="registerEmail" type="email" placeholder="you@studio.ai" />
-              </div>
-              <div class="input-row">
-                <label for="registerPassword">Password</label>
-                <input id="registerPassword" type="password" placeholder="8+ characters" />
-              </div>
-              <button class="button primary" id="registerSubmit">Create account</button>
             </div>
           </div>
           <div class="status" id="authStatus"></div>

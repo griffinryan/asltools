@@ -17,6 +17,7 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 const canvas = document.getElementById('fireflyCanvas') as HTMLCanvasElement | null;
 const authStatus = document.getElementById('authStatus');
 const authPanels = document.querySelector('.auth-panels') as HTMLElement | null;
+const authPanelWindow = document.querySelector('.auth-panel-window') as HTMLElement | null;
 const tabButtons = Array.from(document.querySelectorAll('[data-auth-tab]')) as HTMLButtonElement[];
 
 const guestNameInput = document.getElementById('guestName') as HTMLInputElement | null;
@@ -52,6 +53,16 @@ const setTab = (tab: string) => {
   tabButtons.forEach((btn) => {
     btn.dataset.active = btn.dataset.authTab === tab ? 'true' : 'false';
   });
+  if (authPanelWindow) {
+    const panels = Array.from(authPanels.querySelectorAll('.auth-panel')) as HTMLElement[];
+    const index = tab === 'signin' ? 1 : tab === 'create' ? 2 : 0;
+    const active = panels[index];
+    if (active) {
+      requestAnimationFrame(() => {
+        authPanelWindow.style.height = `${active.offsetHeight}px`;
+      });
+    }
+  }
 };
 
 const saveProfileName = (displayName: string) => {
@@ -166,7 +177,7 @@ tabButtons.forEach((button) => {
   });
 });
 
-setTab('guest');
+setTab('signin');
 
 if (!canvas) {
   throw new Error('Missing firefly canvas');
