@@ -1,10 +1,10 @@
 import 'dotenv/config';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
-import { config } from './config';
-import { verifyAuth0Token } from './auth';
-import { getSessionByToken } from './session';
-import { coreRoutes } from './routes/core';
+import { config } from './config.js';
+import { verifyAuth0Token } from './auth.js';
+import { getSessionByToken } from './session.js';
+import { coreRoutes } from './routes/core.js';
 import './types';
 
 const server = Fastify({ logger: true });

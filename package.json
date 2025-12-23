@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:server": "tsx server/src/index.ts",
-    "dev:db": "docker compose up -d db",
-    "dev:down": "docker compose down",
+    "dev:server": "DOTENV_CONFIG_PATH=server/.env node --import tsx/esm server/src/index.ts",
+    "dev:db": "docker compose up -d db || docker-compose up -d db",
+    "dev:down": "docker compose down || docker-compose down",
     "build": "tsc --noEmit && vite build",
     "build:server": "tsc -p server/tsconfig.json",
     "preview": "vite preview"

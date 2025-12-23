@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
-import { query, queryOne, withTransaction } from '../db';
-import { resolveUser } from '../user-context';
-import { embedTexts, toVectorSql } from '../embeddings';
-import { createSession, deleteSession } from '../session';
+import type { PoolClient } from 'pg';
+import { query, queryOne, withTransaction } from '../db.js';
+import { resolveUser } from '../user-context.js';
+import { embedTexts, toVectorSql } from '../embeddings.js';
+import { createSession, deleteSession } from '../session.js';
 import argon2 from 'argon2';
 
 interface GuestBody {
@@ -290,7 +291,7 @@ export async function coreRoutes(fastify: FastifyInstance) {
       return { error: 'invalid_body' };
     }
 
-    await withTransaction(async (client) => {
+    await withTransaction(async (client: PoolClient) => {
       for (const update of updates) {
         await client.query(
           `
@@ -328,7 +329,7 @@ export async function coreRoutes(fastify: FastifyInstance) {
       embeddings = null;
     }
 
-    await withTransaction(async (client) => {
+    await withTransaction(async (client: PoolClient) => {
       let index = 0;
       for (const chunk of chunks) {
         const text = chunk.text?.trim();

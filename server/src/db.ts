@@ -1,14 +1,20 @@
-import { Pool, type PoolClient } from 'pg';
-import { config } from './config';
+import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { config } from './config.js';
 
 export const pool = new Pool({ connectionString: config.databaseUrl });
 
-export async function query<T>(text: string, params: Array<unknown> = []): Promise<T[]> {
+export async function query<T extends QueryResultRow>(
+  text: string,
+  params: Array<unknown> = []
+): Promise<T[]> {
   const result = await pool.query<T>(text, params);
   return result.rows;
 }
 
-export async function queryOne<T>(text: string, params: Array<unknown> = []): Promise<T | null> {
+export async function queryOne<T extends QueryResultRow>(
+  text: string,
+  params: Array<unknown> = []
+): Promise<T | null> {
   const rows = await query<T>(text, params);
   return rows[0] ?? null;
 }

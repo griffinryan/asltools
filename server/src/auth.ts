@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
-import { config } from './config';
+import { config } from './config.js';
 
 export interface AuthPayload {
   sub: string;

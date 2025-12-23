@@ -1,4 +1,4 @@
-import type { AuthPayload } from './auth';
+import type { AuthPayload } from './auth.js';
 
 declare module 'fastify' {
   interface FastifyRequest {

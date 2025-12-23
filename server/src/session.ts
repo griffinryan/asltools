@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { queryOne } from './db';
+import { queryOne } from './db.js';
 
 export interface SessionRow {
   id: string;

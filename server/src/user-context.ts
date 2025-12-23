@@ -1,5 +1,5 @@
 import type { FastifyRequest } from 'fastify';
-import { queryOne, query } from './db';
+import { queryOne, query } from './db.js';
 
 export interface UserRow {
   id: string;
