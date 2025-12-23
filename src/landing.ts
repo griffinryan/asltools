@@ -18,6 +18,8 @@ const canvas = document.getElementById('fireflyCanvas') as HTMLCanvasElement | n
 const authStatus = document.getElementById('authStatus');
 const authPanels = document.querySelector('.auth-panels') as HTMLElement | null;
 const authPanelWindow = document.querySelector('.auth-panel-window') as HTMLElement | null;
+const authCard = document.querySelector('.auth-card') as HTMLElement | null;
+const authUnlock = document.getElementById('authUnlock') as HTMLButtonElement | null;
 const tabButtons = Array.from(document.querySelectorAll('[data-auth-tab]')) as HTMLButtonElement[];
 
 const guestNameInput = document.getElementById('guestName') as HTMLInputElement | null;
@@ -36,6 +38,8 @@ const MODE_KEY = 'rtv_auth_mode';
 const TOKEN_KEY = 'rtv_auth_token';
 const USER_ID_KEY = 'rtv_user_id';
 const SESSION_ID_KEY = 'rtv_session_id';
+
+const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const setStatus = (message: string) => {
   if (authStatus) authStatus.textContent = message;
@@ -169,6 +173,26 @@ if (registerButton) {
   });
 }
 
+const unlockAuth = () => {
+  if (!authCard) return;
+  if (authCard.dataset.authState === 'unlocked') return;
+  authCard.dataset.authState = 'unlocked';
+  authUnlock?.setAttribute('aria-expanded', 'true');
+  setStatus('');
+  setTab('signin');
+};
+
+if (authUnlock) {
+  authUnlock.addEventListener('click', () => {
+    unlockAuth();
+  });
+  authUnlock.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    unlockAuth();
+  });
+}
+
 tabButtons.forEach((button) => {
   button.addEventListener('click', () => {
     const tab = button.dataset.authTab ?? 'guest';
@@ -182,8 +206,6 @@ setTab('signin');
 if (!canvas) {
   throw new Error('Missing firefly canvas');
 }
-
-const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const scene = new Scene();
 const camera = new PerspectiveCamera(50, 1, 0.1, 40);

@@ -140,17 +140,33 @@
         padding: 28px;
         border-radius: 24px;
         border: 1px solid var(--stroke);
-        background: linear-gradient(135deg, var(--glass), var(--glass-strong));
+        background: transparent;
         box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
         display: grid;
         gap: 16px;
         overflow: hidden;
+        position: relative;
       }
 
       .auth-card h2 {
         margin: 0;
         font-size: 22px;
         letter-spacing: 0.08em;
+      }
+
+      .auth-shell h2 {
+        position: relative;
+      }
+
+      .auth-shell h2::after {
+        content: "";
+        display: block;
+        height: 2px;
+        width: 120px;
+        margin-top: 8px;
+        background: linear-gradient(90deg, rgba(154, 215, 255, 0.75), rgba(154, 215, 255, 0.1));
+        transform-origin: left;
+        animation: shellLine 4.8s ease-in-out infinite;
       }
 
       .auth-card p {
@@ -231,7 +247,7 @@
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.08);
         background: rgba(255, 255, 255, 0.01);
-        color: var(--muted);
+        color: rgba(226, 240, 255, 0.7);
         font-size: 10px;
         letter-spacing: 0.2em;
         text-transform: uppercase;
@@ -266,6 +282,141 @@
         display: grid;
         gap: 12px;
         padding-right: 10px;
+      }
+
+      .auth-gate,
+      .auth-shell {
+        transition: opacity 0.4s ease, transform 0.5s ease, max-height 0.5s ease;
+      }
+
+      .auth-gate {
+        display: grid;
+        gap: 20px;
+        position: relative;
+        padding: 6px 4px;
+        max-height: 720px;
+        z-index: 1;
+      }
+
+      .auth-gate::before {
+        content: "";
+        position: absolute;
+        inset: -20px;
+        background: radial-gradient(circle at 10% 20%, rgba(154, 215, 255, 0.12), transparent 55%),
+          radial-gradient(circle at 80% 10%, rgba(199, 232, 255, 0.1), transparent 45%);
+        opacity: 0.7;
+        pointer-events: none;
+      }
+
+      .auth-shell {
+        display: grid;
+        gap: 16px;
+        max-height: 0;
+        opacity: 0;
+        transform: translateX(26px);
+        pointer-events: none;
+        overflow: hidden;
+      }
+
+      .auth-card[data-auth-state="unlocked"] .auth-shell {
+        max-height: 1200px;
+        opacity: 1;
+        transform: translateX(0);
+        pointer-events: auto;
+      }
+
+      .auth-card[data-auth-state="unlocked"] .auth-gate {
+        max-height: 0;
+        opacity: 0;
+        transform: translateX(-26px);
+        pointer-events: none;
+      }
+
+      .rune-terminal {
+        display: grid;
+        gap: 12px;
+        position: relative;
+        font-size: clamp(20px, 3.2vw, 36px);
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        text-shadow: 0 0 22px rgba(154, 215, 255, 0.2);
+      }
+
+      .rune-line {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        color: rgba(226, 240, 255, 0.9);
+        opacity: 0;
+        animation: runeLineIn 0.2s ease forwards;
+        animation-delay: var(--delay, 0s);
+      }
+
+      .rune-prefix {
+        color: rgba(154, 215, 255, 0.6);
+      }
+
+      .rune-text {
+        display: inline-block;
+        white-space: nowrap;
+        overflow: hidden;
+        width: 0;
+        border-right: 1px solid rgba(154, 215, 255, 0.35);
+        animation: runeType 1.1s steps(var(--chars, 10)) forwards;
+        animation-delay: var(--delay, 0s);
+      }
+
+      .rune-action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 14px 20px;
+        border-radius: 14px;
+        border: 1px solid rgba(154, 215, 255, 0.6);
+        background: linear-gradient(135deg, rgba(154, 215, 255, 0.22), rgba(5, 10, 18, 0.5));
+        color: rgba(240, 248, 255, 0.96);
+        font-size: 13px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        font-family: "Alagard", "Times New Roman", serif;
+        cursor: pointer;
+        transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        position: relative;
+        overflow: hidden;
+      }
+
+      .rune-action::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(120deg, transparent, rgba(154, 215, 255, 0.25), transparent);
+        transform: translateX(-120%);
+        animation: runeSweep 3.6s ease-in-out infinite;
+        pointer-events: none;
+      }
+
+      .rune-action:hover {
+        transform: translateY(-1px);
+        border-color: rgba(154, 215, 255, 0.9);
+        box-shadow: 0 8px 20px rgba(154, 215, 255, 0.18);
+      }
+
+      .rune-action:active {
+        transform: translateY(0);
+        box-shadow: 0 4px 10px rgba(154, 215, 255, 0.16);
+      }
+
+      .rune-action-text {
+        display: inline-block;
+        animation: runeActionPulse 3.4s ease-in-out infinite;
+      }
+
+      .rune-action-subtext {
+        font-size: 10px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: rgba(154, 215, 255, 0.7);
       }
 
       .divider {
@@ -320,6 +471,79 @@
         }
       }
 
+      @keyframes runeType {
+        from {
+          width: 0;
+        }
+        to {
+          width: calc(var(--chars, 10) * 1ch);
+        }
+      }
+
+      @keyframes runeLineIn {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @keyframes runeSweep {
+        0% {
+          transform: translateX(-120%);
+          opacity: 0;
+        }
+        25% {
+          opacity: 0.6;
+        }
+        50% {
+          transform: translateX(120%);
+          opacity: 0;
+        }
+        100% {
+          transform: translateX(120%);
+          opacity: 0;
+        }
+      }
+
+      @keyframes shellLine {
+        0%,
+        100% {
+          transform: scaleX(0.4);
+          opacity: 0.35;
+        }
+        50% {
+          transform: scaleX(1);
+          opacity: 0.8;
+        }
+      }
+
+      @keyframes runeActionPulse {
+        0%,
+        100% {
+          letter-spacing: 0.2em;
+          opacity: 0.9;
+        }
+        50% {
+          letter-spacing: 0.28em;
+          opacity: 1;
+        }
+      }
+
+
+      @media (prefers-reduced-motion: reduce) {
+        .rune-line,
+        .rune-text,
+        .rune-action::after,
+        .rune-action-text,
+        .auth-shell h2::after {
+          animation: none;
+        }
+      }
+
       @media (max-width: 980px) {
         main {
           grid-template-columns: 1fr;
@@ -371,52 +595,73 @@
             create a guest identity, or wire up your own backend and memory store.
           </p>
         </section>
-        <section class="auth-card">
-          <h2>Enter the studio</h2>
-          <p>Pick a path to continue. Accounts keep memory across sessions.</p>
-          <div class="auth-mode-bar">
-            <button class="auth-mode" data-auth-tab="signin">Sign in</button>
-            <button class="auth-mode" data-auth-tab="create">Create account</button>
-            <button class="auth-mode" data-auth-tab="guest">Guest user</button>
-          </div>
-          <div class="auth-panel-window">
-            <div class="auth-panels" data-tab="guest">
-              <div class="auth-panel">
-                <div class="input-row">
-                  <label for="guestName">Display name</label>
-                  <input id="guestName" type="text" placeholder="Guest Operator" maxlength="32" />
-                </div>
-                <button class="button primary cta" id="guestLogin">Continue →</button>
+        <section class="auth-card" data-auth-state="locked">
+          <div class="auth-gate">
+            <div class="rune-terminal">
+              <div class="rune-line rune-typing" style="--chars: 11; --delay: 0s">
+                <span class="rune-prefix">&gt;</span>
+                <span class="rune-text">Realtime |</span>
               </div>
-              <div class="auth-panel">
-                <div class="input-row">
-                  <label for="loginEmail">Email</label>
-                  <input id="loginEmail" type="email" placeholder="you@studio.ai" />
-                </div>
-                <div class="input-row">
-                  <label for="loginPassword">Password</label>
-                  <input id="loginPassword" type="password" placeholder="••••••••" />
-                </div>
-                <button class="button primary cta" id="loginSubmit">Continue →</button>
+              <div class="rune-line rune-typing" style="--chars: 8; --delay: 0.5s">
+                <span class="rune-prefix">&gt;</span>
+                <span class="rune-text">Vision |</span>
               </div>
-              <div class="auth-panel">
-                <div class="input-row">
-                  <label for="registerName">Display name</label>
-                  <input id="registerName" type="text" placeholder="Studio Operator" maxlength="32" />
-                </div>
-                <div class="input-row">
-                  <label for="registerEmail">Email</label>
-                  <input id="registerEmail" type="email" placeholder="you@studio.ai" />
-                </div>
-                <div class="input-row">
-                  <label for="registerPassword">Password</label>
-                  <input id="registerPassword" type="password" placeholder="8+ characters" />
-                </div>
-                <button class="button primary cta" id="registerSubmit">Continue →</button>
+              <div class="rune-line rune-typing" style="--chars: 12; --delay: 1s">
+                <span class="rune-prefix">&gt;</span>
+                <span class="rune-text">Conversation</span>
               </div>
             </div>
+            <button class="rune-action" id="authUnlock" type="button" aria-label="Sign in">
+              <span class="rune-action-text">Sign in</span>
+            </button>
           </div>
-          <div class="status" id="authStatus"></div>
+          <div class="auth-shell">
+            <h2>Enter the studio</h2>
+            <p>Pick a path to continue. Accounts keep memory across sessions.</p>
+            <div class="auth-mode-bar">
+              <button class="auth-mode" data-auth-tab="signin">Sign in</button>
+              <button class="auth-mode" data-auth-tab="create">Create account</button>
+              <button class="auth-mode" data-auth-tab="guest">Guest user</button>
+            </div>
+            <div class="auth-panel-window">
+              <div class="auth-panels" data-tab="guest">
+                <div class="auth-panel">
+                  <div class="input-row">
+                    <label for="guestName">Display name</label>
+                    <input id="guestName" type="text" placeholder="Guest Operator" maxlength="32" />
+                  </div>
+                  <button class="button primary cta" id="guestLogin">Continue →</button>
+                </div>
+                <div class="auth-panel">
+                  <div class="input-row">
+                    <label for="loginEmail">Email</label>
+                    <input id="loginEmail" type="email" placeholder="you@studio.ai" />
+                  </div>
+                  <div class="input-row">
+                    <label for="loginPassword">Password</label>
+                    <input id="loginPassword" type="password" placeholder="••••••••" />
+                  </div>
+                  <button class="button primary cta" id="loginSubmit">Continue →</button>
+                </div>
+                <div class="auth-panel">
+                  <div class="input-row">
+                    <label for="registerName">Display name</label>
+                    <input id="registerName" type="text" placeholder="Studio Operator" maxlength="32" />
+                  </div>
+                  <div class="input-row">
+                    <label for="registerEmail">Email</label>
+                    <input id="registerEmail" type="email" placeholder="you@studio.ai" />
+                  </div>
+                  <div class="input-row">
+                    <label for="registerPassword">Password</label>
+                    <input id="registerPassword" type="password" placeholder="8+ characters" />
+                  </div>
+                  <button class="button primary cta" id="registerSubmit">Continue →</button>
+                </div>
+              </div>
+            </div>
+            <div class="status" id="authStatus"></div>
+          </div>
         </section>
       </main>
       <footer>
