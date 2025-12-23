@@ -1,0 +1,186 @@
+import type { FastifyInstance } from 'fastify';
+import { query, queryOne, withTransaction } from '../db';
+import { resolveUser } from '../user-context';
+
+interface GuestBody {
+  displayName?: string;
+}
+
+interface SessionBody {
+  mode?: 'guest' | 'oauth';
+  metadata?: Record<string, unknown>;
+}
+
+interface MessageBody {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  metadata?: Record<string, unknown>;
+}
+
+interface SystemVarsBody {
+  updates: Array<{ key: string; value: unknown }>;
+}
+
+export async function coreRoutes(fastify: FastifyInstance) {
+  fastify.get('/health', async () => ({ ok: true }));
+
+  fastify.post<{ Body: GuestBody }>('/guest', async (request) => {
+    const displayName = request.body?.displayName?.trim() || 'Guest Operator';
+    const user = await queryOne<{
+      id: string;
+      display_name: string;
+      is_guest: boolean;
+      email: string | null;
+      avatar_url: string | null;
+      created_at: string;
+    }>(
+      `
+        INSERT INTO users (display_name, is_guest)
+        VALUES ($1, true)
+        RETURNING *
+      `,
+      [displayName]
+    );
+
+    if (!user) {
+      throw new Error('Failed to create guest user');
+    }
+
+    const session = await queryOne<{ id: string; created_at: string }>(
+      `
+        INSERT INTO sessions (user_id, mode)
+        VALUES ($1, 'guest')
+        RETURNING id, created_at
+      `,
+      [user.id]
+    );
+
+    return { user, session };
+  });
+
+  fastify.get('/me', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    return { user };
+  });
+
+  fastify.post<{ Body: SessionBody }>('/sessions', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const mode = request.body?.mode ?? (user.is_guest ? 'guest' : 'oauth');
+    const metadata = request.body?.metadata ?? {};
+
+    const session = await queryOne<{ id: string; created_at: string }>(
+      `
+        INSERT INTO sessions (user_id, mode, metadata)
+        VALUES ($1, $2, $3)
+        RETURNING id, created_at
+      `,
+      [user.id, mode, metadata]
+    );
+
+    return { session };
+  });
+
+  fastify.get('/sessions/:id/messages', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const sessionId = (request.params as { id: string }).id;
+    const session = await queryOne<{ id: string }>(
+      'SELECT id FROM sessions WHERE id = $1 AND user_id = $2',
+      [sessionId, user.id]
+    );
+    if (!session) {
+      reply.code(404);
+      return { error: 'not_found' };
+    }
+
+    const messages = await query<{
+      id: string;
+      role: string;
+      content: string;
+      created_at: string;
+      metadata: Record<string, unknown>;
+    }>('SELECT id, role, content, created_at, metadata FROM messages WHERE session_id = $1 ORDER BY created_at ASC', [
+      sessionId
+    ]);
+
+    return { messages };
+  });
+
+  fastify.post<{ Body: MessageBody }>('/sessions/:id/messages', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const sessionId = (request.params as { id: string }).id;
+    const session = await queryOne<{ id: string }>(
+      'SELECT id FROM sessions WHERE id = $1 AND user_id = $2',
+      [sessionId, user.id]
+    );
+    if (!session) {
+      reply.code(404);
+      return { error: 'not_found' };
+    }
+    const body = request.body;
+    if (!body?.content || !body.role) {
+      reply.code(400);
+      return { error: 'invalid_body' };
+    }
+
+    const message = await queryOne<{
+      id: string;
+      role: string;
+      content: string;
+      created_at: string;
+    }>(
+      `
+        INSERT INTO messages (session_id, role, content, metadata)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id, role, content, created_at
+      `,
+      [sessionId, body.role, body.content, body.metadata ?? {}]
+    );
+
+    return { message };
+  });
+
+  fastify.patch<{ Body: SystemVarsBody }>('/system-vars', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const updates = request.body?.updates ?? [];
+    if (!Array.isArray(updates) || updates.length === 0) {
+      reply.code(400);
+      return { error: 'invalid_body' };
+    }
+
+    await withTransaction(async (client) => {
+      for (const update of updates) {
+        await client.query(
+          `
+            INSERT INTO system_vars (user_id, key, value)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (user_id, key)
+            DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+          `,
+          [user.id, update.key, update.value]
+        );
+      }
+    });
+
+    return { ok: true };
+  });
+}

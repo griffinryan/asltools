@@ -111,8 +111,6 @@ scene.add(points);
 
 camera.position.set(0, 0, 8.5);
 
-const pointer = new Vector2(0, 0);
-
 const resize = () => {
   const { innerWidth, innerHeight } = window;
   renderer.setSize(innerWidth, innerHeight);
@@ -144,9 +142,6 @@ const updateFireflies = () => {
 
 const animate = () => {
   updateFireflies();
-  const parallax = prefersReducedMotion ? 0 : 0.6;
-  camera.position.x *= 1 - parallax;
-  camera.position.y *= 1 - parallax;
   if (!prefersReducedMotion) {
     points.rotation.y += 0.0006;
     points.rotation.x += 0.00025;
