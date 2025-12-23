@@ -112,10 +112,6 @@ scene.add(points);
 camera.position.set(0, 0, 8.5);
 
 const pointer = new Vector2(0, 0);
-window.addEventListener('pointermove', (event) => {
-  pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
-  pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
-});
 
 const resize = () => {
   const { innerWidth, innerHeight } = window;
@@ -148,9 +144,13 @@ const updateFireflies = () => {
 
 const animate = () => {
   updateFireflies();
-  const parallax = prefersReducedMotion ? 0 : 0.2;
-  camera.position.x = pointer.x * parallax;
-  camera.position.y = pointer.y * parallax * 0.6;
+  const parallax = prefersReducedMotion ? 0 : 0.6;
+  camera.position.x *= 1 - parallax;
+  camera.position.y *= 1 - parallax;
+  if (!prefersReducedMotion) {
+    points.rotation.y += 0.0006;
+    points.rotation.x += 0.00025;
+  }
   camera.lookAt(0, 0, 0);
   composer.render();
   requestAnimationFrame(animate);
