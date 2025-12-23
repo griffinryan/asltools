@@ -7,6 +7,8 @@
    - `docker ps` should show `pgvector/pgvector:pg16` on port 5432.
 3) Stop the database when done:
    - `npm run dev:down`
+4) Reset the local DB (recreate schema):
+   - `docker compose down -v`
 
 ## Server setup
 1) Copy env template:
