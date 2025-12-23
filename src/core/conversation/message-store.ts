@@ -17,6 +17,11 @@ interface MessageStoreOptions {
   mode: 'guest' | 'oauth';
 }
 
+interface MemoryChunk {
+  text: string;
+  tags?: string[];
+}
+
 function getApiBase(): string | null {
   const base = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
   if (!base) return null;
@@ -102,5 +107,18 @@ export class MessageStore {
       this.userId
     );
     return response.messages;
+  }
+
+  async ingestMemories(chunks: MemoryChunk[]): Promise<void> {
+    if (!chunks.length) return;
+    await apiFetch(
+      this.baseUrl,
+      '/memories/ingest',
+      {
+        method: 'POST',
+        body: JSON.stringify({ chunks })
+      },
+      this.userId
+    );
   }
 }

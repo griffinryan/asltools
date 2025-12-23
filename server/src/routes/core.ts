@@ -21,6 +21,10 @@ interface SystemVarsBody {
   updates: Array<{ key: string; value: unknown }>;
 }
 
+interface MemoryBody {
+  chunks: Array<{ text: string; tags?: string[] }>;
+}
+
 export async function coreRoutes(fastify: FastifyInstance) {
   fastify.get('/health', async () => ({ ok: true }));
 
@@ -182,5 +186,34 @@ export async function coreRoutes(fastify: FastifyInstance) {
     });
 
     return { ok: true };
+  });
+
+  fastify.post<{ Body: MemoryBody }>('/memories/ingest', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const chunks = request.body?.chunks ?? [];
+    if (!Array.isArray(chunks) || chunks.length === 0) {
+      reply.code(400);
+      return { error: 'invalid_body' };
+    }
+
+    await withTransaction(async (client) => {
+      for (const chunk of chunks) {
+        const text = chunk.text?.trim();
+        if (!text) continue;
+        await client.query(
+          `
+            INSERT INTO memories (user_id, text, tags)
+            VALUES ($1, $2, $3)
+          `,
+          [user.id, text, chunk.tags ?? []]
+        );
+      }
+    });
+
+    return { ok: true, saved: chunks.length };
   });
 }

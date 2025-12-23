@@ -198,6 +198,31 @@
         border: 1px solid rgba(80,190,255,0.2);
         color: #cde8ff;
       }
+      .save-status {
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        border: 1px solid rgba(255,255,255,0.15);
+        background: rgba(255,255,255,0.04);
+        color: rgba(231,245,255,0.8);
+      }
+      .save-status[data-state="saved"] {
+        border-color: rgba(94,255,160,0.5);
+        background: rgba(94,255,160,0.12);
+        color: #b4ffd7;
+      }
+      .save-status[data-state="saving"] {
+        border-color: rgba(255,210,120,0.45);
+        background: rgba(255,210,120,0.12);
+        color: #ffe2b1;
+      }
+      .save-status[data-state="error"] {
+        border-color: rgba(255,110,110,0.5);
+        background: rgba(255,110,110,0.12);
+        color: #ffd0d0;
+      }
       .perception-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -270,6 +295,7 @@
       </div>
       <div class="controls">
         <span class="badge" id="userBadge">User: unknown</span>
+        <span class="save-status" id="saveStatus" data-state="idle">Saved</span>
         <button id="start">Start</button>
         <button id="stop">Stop</button>
       </div>

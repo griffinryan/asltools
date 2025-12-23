@@ -58,6 +58,8 @@ export class App {
   private pcm: PcmPlayer | null = null;
   private realtimeStatus: RealtimeStatus = 'idle';
   private messageStore: MessageStore | null = null;
+  private messageBuffer: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  private saveStatusEl: HTMLElement | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -73,6 +75,7 @@ export class App {
     this.canvasEl = document.getElementById('canvas') as HTMLCanvasElement | null;
     this.objectCanvas = document.getElementById('objectOverlay') as HTMLCanvasElement | null;
     this.avatarCanvas = document.getElementById('avatarCanvas') as HTMLCanvasElement | null;
+    this.saveStatusEl = document.getElementById('saveStatus');
 
     if (!this.videoEl || !this.canvasEl || !this.objectCanvas) {
       throw new Error('Canvas or video element missing from DOM');
@@ -116,6 +119,7 @@ export class App {
       console.warn('Message persistence unavailable', err);
       this.messageStore = null;
     }
+    this.setSaveStatus('idle');
 
     await this.objectDetector.initialize();
 
@@ -170,6 +174,7 @@ export class App {
     this.lastConversation = null;
     this.objectDetector?.clear();
     this.objectOverlay?.clear();
+    void this.persistConversationMemory();
   }
 
   private frame = (timestamp: number) => {
@@ -279,6 +284,7 @@ export class App {
             void this.messageStore?.persist('user', update.text, {
               confidence: update.confidence ?? 0.5
             });
+            this.messageBuffer.push({ role: 'user', content: update.text });
           }
         }
       },
@@ -301,6 +307,7 @@ export class App {
         this.lastConversation.latencyMs = performance.now() - started;
         if (payload.text) {
           void this.messageStore?.persist('assistant', payload.text);
+          this.messageBuffer.push({ role: 'assistant', content: payload.text });
         }
       },
       onAudio: (pcm) => {
@@ -415,4 +422,97 @@ export class App {
       }
     }
   }
+
+  private setSaveStatus(state: 'idle' | 'saving' | 'saved' | 'error', label?: string): void {
+    if (!this.saveStatusEl) return;
+    this.saveStatusEl.dataset.state = state;
+    if (label) {
+      this.saveStatusEl.textContent = label;
+      return;
+    }
+    if (state === 'saving') this.saveStatusEl.textContent = 'Saving';
+    else if (state === 'saved') this.saveStatusEl.textContent = 'Saved';
+    else if (state === 'error') this.saveStatusEl.textContent = 'Save failed';
+    else this.saveStatusEl.textContent = 'Saved';
+  }
+
+  private buildMemoryChunks(): Array<{ text: string; tags: string[] }> {
+    const recent = this.messageBuffer.slice(-8);
+    if (recent.length === 0) return [];
+    const combined = recent
+      .map((entry) => `${entry.role === 'user' ? this.displayName : 'assistant'}: ${entry.content}`)
+      .join(' | ');
+    const chunks: Array<{ text: string; tags: string[] }> = [];
+    const maxChars = 520;
+    for (let i = 0; i < combined.length; i += maxChars) {
+      const text = combined.slice(i, i + maxChars);
+      if (!text.trim()) continue;
+      chunks.push({ text, tags: [] });
+    }
+    const tagSource = recent.map((entry) => entry.content).join(' ');
+    const tags = extractTags(tagSource);
+    return chunks.map((chunk) => ({ text: chunk.text, tags }));
+  }
+
+  private async persistConversationMemory(): Promise<void> {
+    if (!this.messageStore) return;
+    const chunks = this.buildMemoryChunks();
+    if (!chunks.length) return;
+    this.setSaveStatus('saving');
+    try {
+      await this.messageStore.ingestMemories(chunks);
+      this.setSaveStatus('saved');
+      this.messageBuffer = [];
+    } catch (err) {
+      console.warn('Failed to save memory chunks', err);
+      this.setSaveStatus('error');
+    }
+  }
+}
+
+const STOPWORDS = new Set([
+  'the',
+  'and',
+  'this',
+  'that',
+  'with',
+  'from',
+  'have',
+  'your',
+  'what',
+  'when',
+  'where',
+  'will',
+  'just',
+  'like',
+  'about',
+  'into',
+  'they',
+  'them',
+  'then',
+  'there',
+  'were',
+  'been',
+  'are',
+  'but',
+  'for',
+  'you',
+  'was',
+  'not'
+]);
+
+function extractTags(text: string): string[] {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\\s]/g, ' ')
+    .split(/\\s+/)
+    .filter((token) => token.length >= 4 && !STOPWORDS.has(token));
+  const scores = new Map<string, number>();
+  for (const token of tokens) {
+    scores.set(token, (scores.get(token) ?? 0) + 1);
+  }
+  return Array.from(scores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([token]) => token);
 }
