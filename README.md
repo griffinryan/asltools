@@ -36,6 +36,35 @@ Enable COOP/COEP headers (or equivalent `<meta>` during local dev) to unlock Sha
 - Stop DB: `npm run dev:down`
 - Full setup steps: `docs/BACKEND.md`
 
+## End-to-end test run (local)
+1) Install deps:
+   - `npm install`
+2) Start Postgres (Docker):
+   - `npm run dev:db`
+3) Configure API env:
+   - `cp server/.env.example server/.env`
+   - Set `DATABASE_URL` and `OPENAI_API_KEY` in `server/.env`
+4) Start API server:
+   - `npm run dev:server`
+5) Configure frontend env:
+   - `cp .env.example .env`
+   - Ensure `VITE_API_BASE_URL` points to `http://localhost:8787`
+6) Start Vite:
+   - `npm run dev`
+7) Test flow:
+   - Open `/` → enter a display name → Continue as guest.
+   - Start a session, speak a few lines, wait for replies.
+   - Press Stop → look for the green “Saved” flash.
+   - Reload `/app` → Memory block should show last summary + last update.
+   - Speak again → Memory recall should update.
+
+### DB verification (optional)
+Use psql in the container:
+- `docker exec -it $(docker ps -qf "name=db") psql -U asltools -d asltools`
+- `SELECT * FROM users;`
+- `SELECT role, content, created_at FROM messages ORDER BY created_at DESC LIMIT 10;`
+- `SELECT text, created_at FROM memories ORDER BY created_at DESC LIMIT 5;`
+
 ## Realtime audio config
 - `VITE_OPENAI_API_KEY` (required): OpenAI API key with Realtime access.
 - `VITE_OPENAI_REALTIME_MODEL` (optional): defaults to `gpt-realtime`.
