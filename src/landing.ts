@@ -15,61 +15,158 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 
 const canvas = document.getElementById('fireflyCanvas') as HTMLCanvasElement | null;
-const guestButton = document.getElementById('guestLogin') as HTMLButtonElement | null;
 const authStatus = document.getElementById('authStatus');
-const displayNameInput = document.getElementById('displayName') as HTMLInputElement | null;
+const authPanels = document.querySelector('.auth-panels') as HTMLElement | null;
+const tabButtons = Array.from(document.querySelectorAll('[data-auth-tab]')) as HTMLButtonElement[];
+
+const guestNameInput = document.getElementById('guestName') as HTMLInputElement | null;
+const loginEmailInput = document.getElementById('loginEmail') as HTMLInputElement | null;
+const loginPasswordInput = document.getElementById('loginPassword') as HTMLInputElement | null;
+const registerNameInput = document.getElementById('registerName') as HTMLInputElement | null;
+const registerEmailInput = document.getElementById('registerEmail') as HTMLInputElement | null;
+const registerPasswordInput = document.getElementById('registerPassword') as HTMLInputElement | null;
+
+const guestButton = document.getElementById('guestLogin') as HTMLButtonElement | null;
+const loginButton = document.getElementById('loginSubmit') as HTMLButtonElement | null;
+const registerButton = document.getElementById('registerSubmit') as HTMLButtonElement | null;
 
 const PROFILE_KEY = 'rtv_profile';
+const MODE_KEY = 'rtv_auth_mode';
+const TOKEN_KEY = 'rtv_auth_token';
+const USER_ID_KEY = 'rtv_user_id';
+const SESSION_ID_KEY = 'rtv_session_id';
 
 const setStatus = (message: string) => {
   if (authStatus) authStatus.textContent = message;
 };
 
-const getGuestName = () => {
-  const value = displayNameInput?.value.trim();
-  return value && value.length > 0 ? value : 'Guest Operator';
+const getApiBase = (): string | null => {
+  const base = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
+  if (!base) return null;
+  return base.endsWith('/') ? base.slice(0, -1) : base;
+};
+
+const setTab = (tab: string) => {
+  if (!authPanels) return;
+  authPanels.dataset.tab = tab;
+  tabButtons.forEach((btn) => {
+    btn.dataset.active = btn.dataset.authTab === tab ? 'true' : 'false';
+  });
 };
 
 const saveProfileName = (displayName: string) => {
   localStorage.setItem(PROFILE_KEY, JSON.stringify({ displayName }));
 };
 
-const initGuest = (mode: string = 'guest') => {
-  const guestId = crypto.randomUUID();
-  const displayName = getGuestName();
+const initGuest = () => {
+  const displayName = guestNameInput?.value.trim() || 'Guest Operator';
   const payload = {
-    id: guestId,
+    id: crypto.randomUUID(),
     displayName,
     createdAt: new Date().toISOString()
   };
   localStorage.setItem('rtv_guest', JSON.stringify(payload));
-  localStorage.setItem('rtv_auth_mode', mode);
+  localStorage.setItem(MODE_KEY, 'guest');
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_ID_KEY);
+  localStorage.removeItem(SESSION_ID_KEY);
   saveProfileName(displayName);
   window.location.href = '/app/';
 };
 
-const initOAuth = (provider: string) => {
-  const displayName = displayNameInput?.value.trim();
-  if (!displayName) {
-    setStatus('Please set a display name before continuing.');
-    displayNameInput?.focus();
+const saveSession = (data: { user?: { id?: string; display_name?: string }; session?: { id?: string; token?: string } }) => {
+  if (data.user?.id) localStorage.setItem(USER_ID_KEY, data.user.id);
+  if (data.session?.id) localStorage.setItem(SESSION_ID_KEY, data.session.id);
+  if (data.session?.token) localStorage.setItem(TOKEN_KEY, data.session.token);
+  if (data.user?.display_name) saveProfileName(data.user.display_name);
+};
+
+const loginUser = async () => {
+  const apiBase = getApiBase();
+  if (!apiBase) {
+    setStatus('API base URL missing. Set VITE_API_BASE_URL.');
     return;
   }
-  saveProfileName(displayName);
-  setStatus(`OAuth for ${provider} is not wired yet. Continuing as guest for now.`);
-  initGuest(`oauth:${provider}`);
+  const email = loginEmailInput?.value.trim().toLowerCase();
+  const password = loginPasswordInput?.value ?? '';
+  if (!email || !password) {
+    setStatus('Enter email and password.');
+    return;
+  }
+  setStatus('Signing in...');
+  const response = await fetch(`${apiBase}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password })
+  });
+  if (!response.ok) {
+    setStatus('Sign in failed. Check credentials.');
+    return;
+  }
+  const data = (await response.json()) as {
+    user?: { id?: string; display_name?: string };
+    session?: { id?: string; token?: string };
+  };
+  localStorage.setItem(MODE_KEY, 'user');
+  saveSession(data);
+  window.location.href = '/app/';
+};
+
+const registerUser = async () => {
+  const apiBase = getApiBase();
+  if (!apiBase) {
+    setStatus('API base URL missing. Set VITE_API_BASE_URL.');
+    return;
+  }
+  const displayName = registerNameInput?.value.trim();
+  const email = registerEmailInput?.value.trim().toLowerCase();
+  const password = registerPasswordInput?.value ?? '';
+  if (!displayName || !email || password.length < 8) {
+    setStatus('Enter name, email, and password (8+ chars).');
+    return;
+  }
+  setStatus('Creating account...');
+  const response = await fetch(`${apiBase}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ displayName, email, password })
+  });
+  if (!response.ok) {
+    setStatus('Account creation failed. Try another email.');
+    return;
+  }
+  const data = (await response.json()) as {
+    user?: { id?: string; display_name?: string };
+    session?: { id?: string; token?: string };
+  };
+  localStorage.setItem(MODE_KEY, 'user');
+  saveSession(data);
+  window.location.href = '/app/';
 };
 
 if (guestButton) {
   guestButton.addEventListener('click', () => initGuest());
 }
+if (loginButton) {
+  loginButton.addEventListener('click', () => {
+    void loginUser();
+  });
+}
+if (registerButton) {
+  registerButton.addEventListener('click', () => {
+    void registerUser();
+  });
+}
 
-document.querySelectorAll('[data-provider]').forEach((button) => {
+tabButtons.forEach((button) => {
   button.addEventListener('click', () => {
-    const provider = (button as HTMLElement).dataset.provider ?? 'provider';
-    initOAuth(provider);
+    const tab = button.dataset.authTab ?? 'guest';
+    setStatus('');
+    setTab(tab);
   });
 });
+
+setTab('guest');
 
 if (!canvas) {
   throw new Error('Missing firefly canvas');

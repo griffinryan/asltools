@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { config } from './config';
 import { verifyAuth0Token } from './auth';
+import { getSessionByToken } from './session';
 import { coreRoutes } from './routes/core';
 import './types';
 
@@ -21,6 +22,12 @@ server.addHook('onRequest', async (request) => {
   }
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
   try {
+    const session = await getSessionByToken(token);
+    if (session) {
+      request.userId = session.user_id;
+      request.auth = null;
+      return;
+    }
     request.auth = await verifyAuth0Token(token);
   } catch (err) {
     request.log.warn({ err }, 'Failed to verify auth token');

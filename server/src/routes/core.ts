@@ -2,13 +2,26 @@ import type { FastifyInstance } from 'fastify';
 import { query, queryOne, withTransaction } from '../db';
 import { resolveUser } from '../user-context';
 import { embedTexts, toVectorSql } from '../embeddings';
+import { createSession, deleteSession } from '../session';
+import argon2 from 'argon2';
 
 interface GuestBody {
   displayName?: string;
 }
 
+interface RegisterBody {
+  displayName?: string;
+  email?: string;
+  password?: string;
+}
+
+interface LoginBody {
+  email?: string;
+  password?: string;
+}
+
 interface SessionBody {
-  mode?: 'guest' | 'oauth';
+  mode?: 'guest' | 'oauth' | 'user';
   metadata?: Record<string, unknown>;
 }
 
@@ -38,6 +51,109 @@ interface MemoryRecentQuery {
 export async function coreRoutes(fastify: FastifyInstance) {
   fastify.get('/health', async () => ({ ok: true }));
 
+  fastify.post<{ Body: RegisterBody }>('/auth/register', async (request, reply) => {
+    const displayName = request.body?.displayName?.trim();
+    const email = request.body?.email?.trim().toLowerCase();
+    const password = request.body?.password ?? '';
+    if (!displayName || !email || password.length < 8) {
+      reply.code(400);
+      return { error: 'invalid_body' };
+    }
+
+    const existing = await queryOne<{ id: string }>('SELECT id FROM users WHERE email = $1', [
+      email
+    ]);
+    if (existing) {
+      reply.code(409);
+      return { error: 'email_exists' };
+    }
+
+    const passwordHash = await argon2.hash(password);
+    const user = await queryOne<{
+      id: string;
+      display_name: string;
+      is_guest: boolean;
+      email: string | null;
+      avatar_url: string | null;
+      created_at: string;
+    }>(
+      `
+        INSERT INTO users (display_name, email, is_guest)
+        VALUES ($1, $2, false)
+        RETURNING *
+      `,
+      [displayName, email]
+    );
+    if (!user) {
+      throw new Error('Failed to create user');
+    }
+
+    await queryOne(
+      `
+        INSERT INTO user_credentials (user_id, password_hash)
+        VALUES ($1, $2)
+      `,
+      [user.id, passwordHash]
+    );
+
+    const session = await createSession(user.id, 'user');
+    return { user, session };
+  });
+
+  fastify.post<{ Body: LoginBody }>('/auth/login', async (request, reply) => {
+    const email = request.body?.email?.trim().toLowerCase();
+    const password = request.body?.password ?? '';
+    if (!email || !password) {
+      reply.code(400);
+      return { error: 'invalid_body' };
+    }
+
+    const row = await queryOne<{
+      id: string;
+      display_name: string;
+      email: string;
+      password_hash: string;
+      is_guest: boolean;
+    }>(
+      `
+        SELECT users.id, users.display_name, users.email, users.is_guest, user_credentials.password_hash
+        FROM users
+        JOIN user_credentials ON user_credentials.user_id = users.id
+        WHERE users.email = $1
+      `,
+      [email]
+    );
+    if (!row) {
+      reply.code(401);
+      return { error: 'invalid_credentials' };
+    }
+    const valid = await argon2.verify(row.password_hash, password);
+    if (!valid) {
+      reply.code(401);
+      return { error: 'invalid_credentials' };
+    }
+
+    const session = await createSession(row.id, 'user');
+    const user = {
+      id: row.id,
+      display_name: row.display_name,
+      email: row.email,
+      is_guest: row.is_guest
+    };
+    return { user, session };
+  });
+
+  fastify.post('/auth/logout', async (request, reply) => {
+    const authHeader = request.headers.authorization;
+    if (!authHeader) {
+      reply.code(400);
+      return { error: 'missing_token' };
+    }
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
+    await deleteSession(token);
+    return { ok: true };
+  });
+
   fastify.post<{ Body: GuestBody }>('/guest', async (request) => {
     const displayName = request.body?.displayName?.trim() || 'Guest Operator';
     const user = await queryOne<{
@@ -60,14 +176,7 @@ export async function coreRoutes(fastify: FastifyInstance) {
       throw new Error('Failed to create guest user');
     }
 
-    const session = await queryOne<{ id: string; created_at: string }>(
-      `
-        INSERT INTO sessions (user_id, mode)
-        VALUES ($1, 'guest')
-        RETURNING id, created_at
-      `,
-      [user.id]
-    );
+    const session = await createSession(user.id, 'guest');
 
     return { user, session };
   });
@@ -87,7 +196,7 @@ export async function coreRoutes(fastify: FastifyInstance) {
       reply.code(401);
       return { error: 'unauthorized' };
     }
-    const mode = request.body?.mode ?? (user.is_guest ? 'guest' : 'oauth');
+    const mode = request.body?.mode ?? (user.is_guest ? 'guest' : 'user');
     const metadata = request.body?.metadata ?? {};
 
     const session = await queryOne<{ id: string; created_at: string }>(

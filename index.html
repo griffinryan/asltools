@@ -143,7 +143,8 @@
         background: linear-gradient(135deg, var(--glass), var(--glass-strong));
         box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
         display: grid;
-        gap: 18px;
+        gap: 16px;
+        overflow: hidden;
       }
 
       .auth-card h2 {
@@ -213,6 +214,48 @@
       .oauth-grid {
         display: grid;
         gap: 12px;
+      }
+      .auth-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+      }
+      .auth-tab {
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.03);
+        color: var(--muted);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        cursor: pointer;
+        transition: all 0.2s ease;
+      }
+      .auth-tab[data-active="true"] {
+        border-color: rgba(154, 215, 255, 0.6);
+        color: #f2f7ff;
+        background: rgba(154, 215, 255, 0.12);
+      }
+      .auth-panels {
+        display: flex;
+        width: 300%;
+        transition: transform 0.35s ease;
+      }
+      .auth-panels[data-tab="guest"] {
+        transform: translateX(0%);
+      }
+      .auth-panels[data-tab="signin"] {
+        transform: translateX(-33.333%);
+      }
+      .auth-panels[data-tab="create"] {
+        transform: translateX(-66.666%);
+      }
+      .auth-panel {
+        width: 33.333%;
+        display: grid;
+        gap: 12px;
+        padding-right: 10px;
       }
 
       .divider {
@@ -320,17 +363,47 @@
         </section>
         <section class="auth-card">
           <h2>Enter the studio</h2>
-          <p>OAuth is prepped for Google/GitHub. Guest mode stays on device for fast testing.</p>
-          <div class="oauth-grid">
-            <button class="button" data-provider="google">Continue with Google</button>
-            <button class="button" data-provider="github">Continue with GitHub</button>
+          <p>Choose guest mode, sign in, or create an account to keep memory across sessions.</p>
+          <div class="auth-tabs">
+            <button class="auth-tab" data-auth-tab="guest">Guest</button>
+            <button class="auth-tab" data-auth-tab="signin">Sign in</button>
+            <button class="auth-tab" data-auth-tab="create">Create</button>
           </div>
-          <div class="divider">or</div>
-          <div class="input-row">
-            <label for="displayName">Display name</label>
-            <input id="displayName" type="text" placeholder="Guest Operator" maxlength="32" />
+          <div class="auth-panels" data-tab="guest">
+            <div class="auth-panel">
+              <div class="input-row">
+                <label for="guestName">Display name</label>
+                <input id="guestName" type="text" placeholder="Guest Operator" maxlength="32" />
+              </div>
+              <button class="button primary" id="guestLogin">Continue as guest</button>
+            </div>
+            <div class="auth-panel">
+              <div class="input-row">
+                <label for="loginEmail">Email</label>
+                <input id="loginEmail" type="email" placeholder="you@studio.ai" />
+              </div>
+              <div class="input-row">
+                <label for="loginPassword">Password</label>
+                <input id="loginPassword" type="password" placeholder="••••••••" />
+              </div>
+              <button class="button primary" id="loginSubmit">Sign in</button>
+            </div>
+            <div class="auth-panel">
+              <div class="input-row">
+                <label for="registerName">Display name</label>
+                <input id="registerName" type="text" placeholder="Studio Operator" maxlength="32" />
+              </div>
+              <div class="input-row">
+                <label for="registerEmail">Email</label>
+                <input id="registerEmail" type="email" placeholder="you@studio.ai" />
+              </div>
+              <div class="input-row">
+                <label for="registerPassword">Password</label>
+                <input id="registerPassword" type="password" placeholder="8+ characters" />
+              </div>
+              <button class="button primary" id="registerSubmit">Create account</button>
+            </div>
           </div>
-          <button class="button primary" id="guestLogin">Continue as guest</button>
           <div class="status" id="authStatus"></div>
         </section>
       </main>

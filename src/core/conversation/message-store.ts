@@ -14,7 +14,8 @@ interface MessageStoreOptions {
   baseUrl: string;
   sessionId: string;
   userId?: string;
-  mode: 'guest' | 'oauth';
+  mode: 'guest' | 'oauth' | 'user';
+  token?: string;
 }
 
 interface MemoryChunk {
@@ -47,7 +48,8 @@ async function apiFetch<T>(
   baseUrl: string,
   path: string,
   init: RequestInit,
-  userId?: string
+  userId?: string,
+  token?: string
 ): Promise<T> {
   const headers = new Headers(init.headers ?? {});
   if (!headers.has('Content-Type')) {
@@ -55,6 +57,9 @@ async function apiFetch<T>(
   }
   if (userId) {
     headers.set('x-user-id', userId);
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
   const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
   if (!response.ok) {
@@ -67,11 +72,13 @@ export class MessageStore {
   private baseUrl: string;
   private sessionId: string;
   private userId?: string;
+  private token?: string;
 
   constructor(options: MessageStoreOptions) {
     this.baseUrl = options.baseUrl;
     this.sessionId = options.sessionId;
     this.userId = options.userId;
+    this.token = options.token;
   }
 
   static async create(auth: AuthState): Promise<MessageStore | null> {
@@ -86,7 +93,8 @@ export class MessageStore {
           method: 'POST',
           body: JSON.stringify({ mode: auth.mode })
         },
-        auth.userId
+        auth.userId,
+        auth.token
       );
       sessionId = response.session?.id;
       if (sessionId) {
@@ -98,7 +106,8 @@ export class MessageStore {
       baseUrl,
       sessionId,
       userId: auth.userId,
-      mode: auth.mode
+      mode: auth.mode,
+      token: auth.token
     });
   }
 
@@ -110,7 +119,8 @@ export class MessageStore {
         method: 'POST',
         body: JSON.stringify({ role, content, metadata })
       },
-      this.userId
+      this.userId,
+      this.token
     );
   }
 
@@ -119,7 +129,8 @@ export class MessageStore {
       this.baseUrl,
       `/sessions/${this.sessionId}/messages`,
       { method: 'GET' },
-      this.userId
+      this.userId,
+      this.token
     );
     return response.messages;
   }
@@ -133,7 +144,8 @@ export class MessageStore {
         method: 'POST',
         body: JSON.stringify({ chunks })
       },
-      this.userId
+      this.userId,
+      this.token
     );
   }
 
@@ -145,7 +157,8 @@ export class MessageStore {
         method: 'POST',
         body: JSON.stringify({ query, limit })
       },
-      this.userId
+      this.userId,
+      this.token
     );
     return response.memories;
   }
@@ -156,7 +169,8 @@ export class MessageStore {
       this.baseUrl,
       `/memories/recent?${query.toString()}`,
       { method: 'GET' },
-      this.userId
+      this.userId,
+      this.token
     );
     return response.memories;
   }

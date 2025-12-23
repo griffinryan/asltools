@@ -10,6 +10,9 @@ export interface UserRow {
 }
 
 export async function resolveUser(request: FastifyRequest): Promise<UserRow | null> {
+  if (request.userId) {
+    return queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [request.userId]);
+  }
   const headerUserId = request.headers['x-user-id'];
   if (typeof headerUserId === 'string' && headerUserId.length > 0) {
     return queryOne<UserRow>('SELECT * FROM users WHERE id = $1', [headerUserId]);
