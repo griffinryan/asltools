@@ -11,7 +11,13 @@ export interface UIExtras {
   transcript?: { text: string; isFinal: boolean; confidence: number } | null;
   micStatus?: 'off' | 'listening' | 'unavailable' | 'error';
   mode?: InteractionMode;
-  memory?: { hits: string[] } | null;
+  memory?: {
+    hits: string[];
+    status?: 'connected' | 'offline';
+    state?: 'idle' | 'saving' | 'saved' | 'error';
+    summary?: string;
+    updatedAt?: string;
+  } | null;
   llm?: {
     pending?: boolean;
     reply?: string;
@@ -48,9 +54,13 @@ export class StatusUI {
   private chatUserEl: HTMLElement | null;
   private chatBotEl: HTMLElement | null;
   private chatMetaEl: HTMLElement | null;
-  private chatMemoryEl: HTMLElement | null;
   private chatUserLabelEl: HTMLElement | null;
   private chatBotLabelEl: HTMLElement | null;
+  private memoryStatusEl: HTMLElement | null;
+  private memoryStateEl: HTMLElement | null;
+  private memoryUpdatedEl: HTMLElement | null;
+  private memorySummaryEl: HTMLElement | null;
+  private memoryRecallEl: HTMLElement | null;
 
   constructor() {
     this.presenceHandsEl = document.getElementById('presenceHands');
@@ -67,9 +77,13 @@ export class StatusUI {
     this.chatUserEl = document.getElementById('chatUser');
     this.chatBotEl = document.getElementById('chatBot');
     this.chatMetaEl = document.getElementById('chatMeta');
-    this.chatMemoryEl = document.getElementById('chatMemory');
     this.chatUserLabelEl = document.getElementById('chatUserLabel');
     this.chatBotLabelEl = document.getElementById('chatBotLabel');
+    this.memoryStatusEl = document.getElementById('memoryStatus');
+    this.memoryStateEl = document.getElementById('memoryState');
+    this.memoryUpdatedEl = document.getElementById('memoryUpdated');
+    this.memorySummaryEl = document.getElementById('memorySummary');
+    this.memoryRecallEl = document.getElementById('memoryRecall');
   }
 
   setUserName(name: string, botName = 'Avatar'): void {
@@ -85,6 +99,7 @@ export class StatusUI {
     this.renderMotion(snapshot.motion ?? null);
     this.renderLLM(extras);
     this.renderChat(extras);
+    this.renderMemory(extras);
   }
 
   private renderPresence(presence: PresenceSnapshot): void {
@@ -230,13 +245,31 @@ export class StatusUI {
     parts.push(llm.safety?.blocked ? 'Safety: blocked' : 'Safety: clear');
     this.chatMetaEl.textContent = parts.join(' • ');
 
-    if (this.chatMemoryEl) {
-      const hits = extras?.memory?.hits ?? [];
+  }
+
+  private renderMemory(extras?: UIExtras): void {
+    const memory = extras?.memory;
+    if (this.memoryStatusEl) {
+      const status = memory?.status ?? 'offline';
+      this.memoryStatusEl.textContent = status === 'connected' ? 'DB: connected' : 'DB: offline';
+    }
+    if (this.memoryStateEl) {
+      const state = memory?.state ?? 'idle';
+      this.memoryStateEl.textContent = `State: ${state}`;
+    }
+    if (this.memoryUpdatedEl) {
+      this.memoryUpdatedEl.textContent = `Last update: ${memory?.updatedAt ?? 'n/a'}`;
+    }
+    if (this.memorySummaryEl) {
+      this.memorySummaryEl.textContent = memory?.summary ?? 'No memory saved yet.';
+    }
+    if (this.memoryRecallEl) {
+      const hits = memory?.hits ?? [];
       if (!hits.length) {
-        this.chatMemoryEl.textContent = 'Memory: none';
+        this.memoryRecallEl.textContent = 'Recall: none';
       } else {
         const summary = hits.map((hit) => truncateText(hit, 120)).join(' • ');
-        this.chatMemoryEl.textContent = `Memory: ${summary}`;
+        this.memoryRecallEl.textContent = `Recall: ${summary}`;
       }
     }
   }

@@ -288,6 +288,30 @@
         border-radius: 8px;
         background: rgba(255,255,255,0.02);
       }
+      #memoryBlock {
+        display: grid;
+        gap: 8px;
+        padding: 12px;
+        border-radius: 12px;
+        border: 1px dashed rgba(255,255,255,0.12);
+        background: rgba(255,255,255,0.03);
+      }
+      .memory-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        font-size: 12px;
+        opacity: 0.85;
+      }
+      #memorySummary {
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      #memoryRecall {
+        font-size: 12px;
+        opacity: 0.8;
+      }
     </style>
   </head>
   <body>
@@ -345,7 +369,18 @@
             <div class="chat-bubble bot" id="chatBot">Awaiting response…</div>
           </div>
           <div class="chat-meta" id="chatMeta">LLM: idle</div>
-          <div class="chat-meta" id="chatMemory">Memory: none</div>
+          <div id="memoryBlock">
+            <div class="section-title">
+              <span>Memory</span>
+              <span id="memoryStatus" class="badge">DB: unknown</span>
+            </div>
+            <div class="memory-row">
+              <span id="memoryState">State: idle</span>
+              <span id="memoryUpdated">Last update: n/a</span>
+            </div>
+            <div id="memorySummary">No memory saved yet.</div>
+            <div id="memoryRecall">Recall: none</div>
+          </div>
         </section>
         <section id="perceptionPanel">
           <div class="section-title">

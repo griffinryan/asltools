@@ -62,6 +62,10 @@ export class App {
   private saveStatusEl: HTMLElement | null = null;
   private saveStatusTimeout: number | null = null;
   private memoryHits: string[] = [];
+  private memoryStatus: 'connected' | 'offline' = 'offline';
+  private memoryState: 'idle' | 'saving' | 'saved' | 'error' = 'idle';
+  private memorySummary: string | null = null;
+  private memoryUpdatedAt: string | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -117,9 +121,11 @@ export class App {
     this.setupAvatar();
     try {
       this.messageStore = await MessageStore.create(this.auth);
+      this.memoryStatus = this.messageStore ? 'connected' : 'offline';
     } catch (err) {
       console.warn('Message persistence unavailable', err);
       this.messageStore = null;
+      this.memoryStatus = 'offline';
     }
     await this.loadRecentMemories();
     this.setSaveStatus('idle');
@@ -217,7 +223,13 @@ export class App {
           transcript: this.transcript,
           micStatus: this.micStatus,
           mode: this.getInteractionMode(),
-          memory: { hits: this.memoryHits },
+          memory: {
+            hits: this.memoryHits,
+            status: this.memoryStatus,
+            state: this.memoryState,
+            summary: this.memorySummary ?? undefined,
+            updatedAt: this.memoryUpdatedAt ?? undefined
+          },
           llm: this.lastConversation
             ? {
                 pending: this.llmPending,
@@ -435,6 +447,7 @@ export class App {
       this.saveStatusTimeout = null;
     }
     this.saveStatusEl.dataset.state = state;
+    this.memoryState = state;
     if (state === 'idle') {
       this.saveStatusEl.classList.add('is-hidden');
     } else {
@@ -481,6 +494,8 @@ export class App {
     this.setSaveStatus('saving');
     try {
       await this.messageStore.ingestMemories(chunks);
+      this.memorySummary = buildSummaryFromChunks(chunks);
+      this.memoryUpdatedAt = new Date().toLocaleTimeString();
       this.setSaveStatus('saved');
       this.messageBuffer = [];
     } catch (err) {
@@ -509,6 +524,10 @@ export class App {
     try {
       const memories = await this.messageStore.fetchRecentMemories(3);
       this.memoryHits = memories.map((memory) => memory.text);
+      if (memories[0]) {
+        this.memorySummary = truncateText(memories[0].text, 240);
+        this.memoryUpdatedAt = new Date(memories[0].created_at).toLocaleTimeString();
+      }
     } catch (err) {
       console.warn('Failed to load recent memories', err);
       this.memoryHits = [];
@@ -561,4 +580,15 @@ function extractTags(text: string): string[] {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 8)
     .map(([token]) => token);
+}
+
+function buildSummaryFromChunks(chunks: Array<{ text: string }>): string {
+  const combined = chunks.map((chunk) => chunk.text).join(' ');
+  return truncateText(combined, 240);
+}
+
+function truncateText(text: string, maxLength: number): string {
+  const clean = text.replace(/\\s+/g, ' ').trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, Math.max(0, maxLength - 1))}…`;
 }
