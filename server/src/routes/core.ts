@@ -31,6 +31,10 @@ interface MemorySearchBody {
   limit?: number;
 }
 
+interface MemoryRecentQuery {
+  limit?: number;
+}
+
 export async function coreRoutes(fastify: FastifyInstance) {
   fastify.get('/health', async () => ({ ok: true }));
 
@@ -271,6 +275,32 @@ export async function coreRoutes(fastify: FastifyInstance) {
         LIMIT $3
       `,
       [user.id, toVectorSql(embedding), limit]
+    );
+
+    return { memories: rows };
+  });
+
+  fastify.get<{ Querystring: MemoryRecentQuery }>('/memories/recent', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const limit = Math.max(1, Math.min(8, Number(request.query?.limit ?? 4)));
+    const rows = await query<{
+      id: string;
+      text: string;
+      tags: string[];
+      created_at: string;
+    }>(
+      `
+        SELECT id, text, tags, created_at
+        FROM memories
+        WHERE user_id = $1
+        ORDER BY created_at DESC
+        LIMIT $2
+      `,
+      [user.id, limit]
     );
 
     return { memories: rows };

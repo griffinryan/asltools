@@ -232,7 +232,18 @@ export class StatusUI {
 
     if (this.chatMemoryEl) {
       const hits = extras?.memory?.hits ?? [];
-      this.chatMemoryEl.textContent = hits.length ? `Memory: ${hits.join(' • ')}` : 'Memory: none';
+      if (!hits.length) {
+        this.chatMemoryEl.textContent = 'Memory: none';
+      } else {
+        const summary = hits.map((hit) => truncateText(hit, 120)).join(' • ');
+        this.chatMemoryEl.textContent = `Memory: ${summary}`;
+      }
     }
   }
+}
+
+function truncateText(text: string, maxLength: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, Math.max(0, maxLength - 1))}…`;
 }

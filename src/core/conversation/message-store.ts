@@ -30,6 +30,13 @@ export interface MemoryHit {
   distance: number;
 }
 
+export interface MemorySnippet {
+  id: string;
+  text: string;
+  tags: string[];
+  created_at: string;
+}
+
 function getApiBase(): string | null {
   const base = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
   if (!base) return null;
@@ -138,6 +145,17 @@ export class MessageStore {
         method: 'POST',
         body: JSON.stringify({ query, limit })
       },
+      this.userId
+    );
+    return response.memories;
+  }
+
+  async fetchRecentMemories(limit = 3): Promise<MemorySnippet[]> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    const response = await apiFetch<{ memories: MemorySnippet[] }>(
+      this.baseUrl,
+      `/memories/recent?${query.toString()}`,
+      { method: 'GET' },
       this.userId
     );
     return response.memories;

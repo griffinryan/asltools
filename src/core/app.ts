@@ -60,6 +60,7 @@ export class App {
   private messageStore: MessageStore | null = null;
   private messageBuffer: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private saveStatusEl: HTMLElement | null = null;
+  private saveStatusTimeout: number | null = null;
   private memoryHits: string[] = [];
 
   private rafId: number | null = null;
@@ -120,6 +121,7 @@ export class App {
       console.warn('Message persistence unavailable', err);
       this.messageStore = null;
     }
+    await this.loadRecentMemories();
     this.setSaveStatus('idle');
 
     await this.objectDetector.initialize();
@@ -428,7 +430,16 @@ export class App {
 
   private setSaveStatus(state: 'idle' | 'saving' | 'saved' | 'error', label?: string): void {
     if (!this.saveStatusEl) return;
+    if (this.saveStatusTimeout) {
+      window.clearTimeout(this.saveStatusTimeout);
+      this.saveStatusTimeout = null;
+    }
     this.saveStatusEl.dataset.state = state;
+    if (state === 'idle') {
+      this.saveStatusEl.classList.add('is-hidden');
+    } else {
+      this.saveStatusEl.classList.remove('is-hidden');
+    }
     if (label) {
       this.saveStatusEl.textContent = label;
       return;
@@ -436,7 +447,13 @@ export class App {
     if (state === 'saving') this.saveStatusEl.textContent = 'Saving';
     else if (state === 'saved') this.saveStatusEl.textContent = 'Saved';
     else if (state === 'error') this.saveStatusEl.textContent = 'Save failed';
-    else this.saveStatusEl.textContent = 'Saved';
+    else this.saveStatusEl.textContent = '';
+
+    if (state === 'saved' || state === 'error') {
+      this.saveStatusTimeout = window.setTimeout(() => {
+        this.setSaveStatus('idle');
+      }, 2200);
+    }
   }
 
   private buildMemoryChunks(): Array<{ text: string; tags: string[] }> {
@@ -483,6 +500,17 @@ export class App {
       }
     } catch (err) {
       console.warn('Memory search failed', err);
+      this.memoryHits = [];
+    }
+  }
+
+  private async loadRecentMemories(): Promise<void> {
+    if (!this.messageStore) return;
+    try {
+      const memories = await this.messageStore.fetchRecentMemories(3);
+      this.memoryHits = memories.map((memory) => memory.text);
+    } catch (err) {
+      console.warn('Failed to load recent memories', err);
       this.memoryHits = [];
     }
   }

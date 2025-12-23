@@ -23,3 +23,4 @@
    - `npm run dev`
 
 The frontend will call the API at `VITE_API_BASE_URL` for guest sessions and message persistence.
+Memory recall is fetched on app load (`/memories/recent`) and updated per transcript via vector search (`/memories/search`).
