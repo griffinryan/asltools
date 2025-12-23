@@ -14,7 +14,7 @@ async function boot() {
     userBadge.textContent = `User: ${auth.displayName}`;
   }
 
-  const app = new App();
+  const app = new App({ displayName: auth.displayName, auth });
   await app.initialize();
 
   const startBtn = document.getElementById('start');

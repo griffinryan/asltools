@@ -47,6 +47,8 @@ export class StatusUI {
   private chatUserEl: HTMLElement | null;
   private chatBotEl: HTMLElement | null;
   private chatMetaEl: HTMLElement | null;
+  private chatUserLabelEl: HTMLElement | null;
+  private chatBotLabelEl: HTMLElement | null;
 
   constructor() {
     this.presenceHandsEl = document.getElementById('presenceHands');
@@ -63,6 +65,13 @@ export class StatusUI {
     this.chatUserEl = document.getElementById('chatUser');
     this.chatBotEl = document.getElementById('chatBot');
     this.chatMetaEl = document.getElementById('chatMeta');
+    this.chatUserLabelEl = document.getElementById('chatUserLabel');
+    this.chatBotLabelEl = document.getElementById('chatBotLabel');
+  }
+
+  setUserName(name: string, botName = 'Avatar'): void {
+    if (this.chatUserLabelEl) this.chatUserLabelEl.textContent = name;
+    if (this.chatBotLabelEl) this.chatBotLabelEl.textContent = botName;
   }
 
   render(snapshot: StatusSnapshot, extras?: UIExtras) {

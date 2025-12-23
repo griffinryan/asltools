@@ -17,6 +17,7 @@ export interface RealtimeSessionOptions {
   }) => void;
   onAudio?: (pcm: Int16Array) => void;
   onError?: (err: unknown) => void;
+  instructions?: string;
 }
 
 export type RealtimeStatus = 'idle' | 'connecting' | 'connected' | 'error';
@@ -46,6 +47,7 @@ export class RealtimeSession {
   private readonly onReply?: RealtimeSessionOptions['onReply'];
   private readonly onAudio?: RealtimeSessionOptions['onAudio'];
   private readonly onError?: RealtimeSessionOptions['onError'];
+  private readonly instructions?: string;
 
   private ws: WebSocket | null = null;
   private mic: MicStream | null = null;
@@ -68,6 +70,7 @@ export class RealtimeSession {
     this.onReply = options.onReply;
     this.onAudio = options.onAudio;
     this.onError = options.onError;
+    this.instructions = options.instructions;
   }
 
   async start(): Promise<void> {
@@ -149,13 +152,15 @@ export class RealtimeSession {
   }
 
   private sendSessionUpdate(): void {
+    const instructions =
+      this.instructions ??
+      'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.';
     this.safeSend(
       JSON.stringify({
         type: 'session.update',
         session: {
           voice: this.voice,
-          instructions:
-            'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.',
+          instructions,
           modalities: ['audio', 'text'],
           input_audio_format: 'pcm16',
           output_audio_format: 'pcm16',

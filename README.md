@@ -29,6 +29,13 @@ Camera → MediaPipe Tasks → `LandmarkBuffer` (SAB) → {WebGL HUD, motion est
 
 Enable COOP/COEP headers (or equivalent `<meta>` during local dev) to unlock SharedArrayBuffer; see `src/lib/coop-coep.ts`.
 
+## Backend + local DB
+- Fastify API lives under `server/` with Postgres schema in `server/db/init.sql`.
+- Local Postgres + pgvector: `npm run dev:db`
+- Start API server: `npm run dev:server`
+- Stop DB: `npm run dev:down`
+- Full setup steps: `docs/BACKEND.md`
+
 ## Realtime audio config
 - `VITE_OPENAI_API_KEY` (required): OpenAI API key with Realtime access.
 - `VITE_OPENAI_REALTIME_MODEL` (optional): defaults to `gpt-realtime`.

@@ -19,6 +19,8 @@ const guestButton = document.getElementById('guestLogin') as HTMLButtonElement |
 const authStatus = document.getElementById('authStatus');
 const displayNameInput = document.getElementById('displayName') as HTMLInputElement | null;
 
+const PROFILE_KEY = 'rtv_profile';
+
 const setStatus = (message: string) => {
   if (authStatus) authStatus.textContent = message;
 };
@@ -28,22 +30,34 @@ const getGuestName = () => {
   return value && value.length > 0 ? value : 'Guest Operator';
 };
 
-const initGuest = () => {
+const saveProfileName = (displayName: string) => {
+  localStorage.setItem(PROFILE_KEY, JSON.stringify({ displayName }));
+};
+
+const initGuest = (mode: string = 'guest') => {
   const guestId = crypto.randomUUID();
+  const displayName = getGuestName();
   const payload = {
     id: guestId,
-    displayName: getGuestName(),
+    displayName,
     createdAt: new Date().toISOString()
   };
   localStorage.setItem('rtv_guest', JSON.stringify(payload));
-  localStorage.setItem('rtv_auth_mode', 'guest');
+  localStorage.setItem('rtv_auth_mode', mode);
+  saveProfileName(displayName);
   window.location.href = '/app/';
 };
 
 const initOAuth = (provider: string) => {
+  const displayName = displayNameInput?.value.trim();
+  if (!displayName) {
+    setStatus('Please set a display name before continuing.');
+    displayNameInput?.focus();
+    return;
+  }
+  saveProfileName(displayName);
   setStatus(`OAuth for ${provider} is not wired yet. Continuing as guest for now.`);
-  localStorage.setItem('rtv_auth_mode', `oauth:${provider}`);
-  initGuest();
+  initGuest(`oauth:${provider}`);
 };
 
 if (guestButton) {

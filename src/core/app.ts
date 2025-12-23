@@ -15,10 +15,14 @@ import { PcmPlayer } from './audio/pcm-player';
 import { ObjectDetectorRunner } from '../vision/object-detector';
 import { ObjectOverlay } from '../vision/object-overlay';
 import { VisualContextBuilder } from './conversation/visual-context';
+import { MessageStore } from './conversation/message-store';
+import type { AuthState } from './auth';
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
 export class App {
+  private displayName: string;
+  private auth: AuthState;
   private videoEl: HTMLVideoElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
   private objectCanvas: HTMLCanvasElement | null = null;
@@ -53,10 +57,16 @@ export class App {
   private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
   private realtimeStatus: RealtimeStatus = 'idle';
+  private messageStore: MessageStore | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
   private running = false;
+
+  constructor(options: { displayName: string; auth: AuthState }) {
+    this.displayName = options.displayName;
+    this.auth = options.auth;
+  }
 
   async initialize(): Promise<void> {
     this.videoEl = document.getElementById('webcam') as HTMLVideoElement | null;
@@ -84,6 +94,7 @@ export class App {
       trackerStateEl: document.getElementById('trackerState')
     });
     this.statusUI = new StatusUI();
+    this.statusUI.setUserName(this.displayName);
     this.objectDetector = new ObjectDetectorRunner(this.videoEl, {
       maxHz: 3,
       scoreThreshold: 0.5,
@@ -99,6 +110,12 @@ export class App {
     this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
     this.setupAvatar();
+    try {
+      this.messageStore = await MessageStore.create(this.auth);
+    } catch (err) {
+      console.warn('Message persistence unavailable', err);
+      this.messageStore = null;
+    }
 
     await this.objectDetector.initialize();
 
@@ -219,12 +236,19 @@ export class App {
     }
     this.pcm = new PcmPlayer();
     const chatStatusEl = document.getElementById('chatStatus');
+    const instructions = [
+      `You are speaking with ${this.displayName}.`,
+      'Use their name naturally when it fits.',
+      'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.'
+    ].join(' ');
+
     this.realtime = new RealtimeSession({
       apiKey,
       baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
       model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
       voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
       sampleRate: 24000,
+      instructions,
       onStatus: (state) => {
         this.realtimeStatus = state;
         if (chatStatusEl) {
@@ -251,6 +275,11 @@ export class App {
         };
         if (update.isFinal) {
           this.llmPending = true;
+          if (update.text) {
+            void this.messageStore?.persist('user', update.text, {
+              confidence: update.confidence ?? 0.5
+            });
+          }
         }
       },
       onReply: (payload) => {
@@ -270,6 +299,9 @@ export class App {
           this.animationDirector.setAnimationPlan(payload.animation);
         }
         this.lastConversation.latencyMs = performance.now() - started;
+        if (payload.text) {
+          void this.messageStore?.persist('assistant', payload.text);
+        }
       },
       onAudio: (pcm) => {
         this.pcm?.enqueue(pcm, 24000);

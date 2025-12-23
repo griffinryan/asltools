@@ -1,0 +1,106 @@
+import type { AuthState } from '../auth';
+
+export type MessageRole = 'user' | 'assistant' | 'system';
+
+export interface StoredMessage {
+  id: string;
+  role: MessageRole;
+  content: string;
+  created_at: string;
+  metadata?: Record<string, unknown>;
+}
+
+interface MessageStoreOptions {
+  baseUrl: string;
+  sessionId: string;
+  userId?: string;
+  mode: 'guest' | 'oauth';
+}
+
+function getApiBase(): string | null {
+  const base = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
+  if (!base) return null;
+  return base.endsWith('/') ? base.slice(0, -1) : base;
+}
+
+async function apiFetch<T>(
+  baseUrl: string,
+  path: string,
+  init: RequestInit,
+  userId?: string
+): Promise<T> {
+  const headers = new Headers(init.headers ?? {});
+  if (!headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (userId) {
+    headers.set('x-user-id', userId);
+  }
+  const response = await fetch(`${baseUrl}${path}`, { ...init, headers });
+  if (!response.ok) {
+    throw new Error(`API request failed: ${response.status}`);
+  }
+  return (await response.json()) as T;
+}
+
+export class MessageStore {
+  private baseUrl: string;
+  private sessionId: string;
+  private userId?: string;
+
+  constructor(options: MessageStoreOptions) {
+    this.baseUrl = options.baseUrl;
+    this.sessionId = options.sessionId;
+    this.userId = options.userId;
+  }
+
+  static async create(auth: AuthState): Promise<MessageStore | null> {
+    const baseUrl = getApiBase();
+    if (!baseUrl) return null;
+    let sessionId = auth.sessionId;
+    if (!sessionId) {
+      const response = await apiFetch<{ session?: { id: string } }>(
+        baseUrl,
+        '/sessions',
+        {
+          method: 'POST',
+          body: JSON.stringify({ mode: auth.mode })
+        },
+        auth.userId
+      );
+      sessionId = response.session?.id;
+      if (sessionId) {
+        localStorage.setItem('rtv_session_id', sessionId);
+      }
+    }
+    if (!sessionId) return null;
+    return new MessageStore({
+      baseUrl,
+      sessionId,
+      userId: auth.userId,
+      mode: auth.mode
+    });
+  }
+
+  async persist(role: MessageRole, content: string, metadata?: Record<string, unknown>): Promise<void> {
+    await apiFetch(
+      this.baseUrl,
+      `/sessions/${this.sessionId}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ role, content, metadata })
+      },
+      this.userId
+    );
+  }
+
+  async fetchHistory(): Promise<StoredMessage[]> {
+    const response = await apiFetch<{ messages: StoredMessage[] }>(
+      this.baseUrl,
+      `/sessions/${this.sessionId}/messages`,
+      { method: 'GET' },
+      this.userId
+    );
+    return response.messages;
+  }
+}

@@ -9,6 +9,7 @@ const GUEST_KEY = 'rtv_guest';
 const MODE_KEY = 'rtv_auth_mode';
 const USER_ID_KEY = 'rtv_user_id';
 const SESSION_ID_KEY = 'rtv_session_id';
+const PROFILE_KEY = 'rtv_profile';
 
 function getApiBase(): string | null {
   const base = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
@@ -22,6 +23,18 @@ function parseGuest(): { displayName: string } | null {
   try {
     const parsed = JSON.parse(raw) as { displayName?: string };
     return { displayName: parsed.displayName ?? 'Guest Operator' };
+  } catch {
+    return null;
+  }
+}
+
+function parseProfile(): { displayName: string } | null {
+  const raw = localStorage.getItem(PROFILE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { displayName?: string };
+    if (!parsed.displayName) return null;
+    return { displayName: parsed.displayName };
   } catch {
     return null;
   }
@@ -61,8 +74,13 @@ export async function resolveAuthState(): Promise<AuthState | null> {
   const modeRaw = localStorage.getItem(MODE_KEY);
   if (!modeRaw) return null;
   const mode = modeRaw.startsWith('oauth') ? 'oauth' : 'guest';
+  const profile = parseProfile();
   const guest = parseGuest();
-  const displayName = guest?.displayName ?? 'Guest Operator';
+  const displayName = profile?.displayName ?? guest?.displayName ?? 'Guest Operator';
+
+  if (mode === 'oauth' && !profile?.displayName) {
+    return null;
+  }
 
   const { userId, sessionId } = await ensureGuestSession(displayName);
 
