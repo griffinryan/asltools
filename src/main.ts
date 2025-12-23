@@ -21,6 +21,7 @@ async function boot() {
   loader.start();
   loader.setDetail('Verifying session…');
 
+  await nextPaint();
   const auth = await resolveAuthState();
   if (!auth) {
     loader.setDetail('Redirecting to sign-in…');
@@ -37,6 +38,7 @@ async function boot() {
   await app.initialize();
   loader.completePhase('ui', 'Interface ready');
   loader.finish();
+  void import('./app-fireflies-three');
 
   const startBtn = document.getElementById('start');
   const stopBtn = document.getElementById('stop');
@@ -52,3 +54,7 @@ boot().catch((err) => {
   console.error('Failed to boot app', err);
   root.style.setProperty('background', '#2d0f0f');
 });
+
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
