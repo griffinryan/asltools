@@ -185,6 +185,21 @@ export class RealtimeSession {
     );
   }
 
+  sendSystemText(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.safeSend(
+      JSON.stringify({
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'system',
+          content: [{ type: 'input_text', text: trimmed }]
+        }
+      })
+    );
+  }
+
   private sendAudio(frame: Int16Array): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.readyForAudio) return;
     const audio = encodePcmToBase64(frame);

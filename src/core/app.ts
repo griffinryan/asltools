@@ -60,6 +60,7 @@ export class App {
   private messageStore: MessageStore | null = null;
   private messageBuffer: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   private saveStatusEl: HTMLElement | null = null;
+  private memoryHits: string[] = [];
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
@@ -214,6 +215,7 @@ export class App {
           transcript: this.transcript,
           micStatus: this.micStatus,
           mode: this.getInteractionMode(),
+          memory: { hits: this.memoryHits },
           llm: this.lastConversation
             ? {
                 pending: this.llmPending,
@@ -285,6 +287,7 @@ export class App {
               confidence: update.confidence ?? 0.5
             });
             this.messageBuffer.push({ role: 'user', content: update.text });
+            void this.injectMemoryContext(update.text);
           }
         }
       },
@@ -466,6 +469,21 @@ export class App {
     } catch (err) {
       console.warn('Failed to save memory chunks', err);
       this.setSaveStatus('error');
+    }
+  }
+
+  private async injectMemoryContext(query: string): Promise<void> {
+    if (!this.messageStore || !this.realtime) return;
+    try {
+      const memories = await this.messageStore.searchMemories(query, 4);
+      this.memoryHits = memories.map((memory) => memory.text);
+      if (this.memoryHits.length) {
+        const context = this.memoryHits.join(' | ');
+        this.realtime.sendSystemText(`Memory context: ${context}`);
+      }
+    } catch (err) {
+      console.warn('Memory search failed', err);
+      this.memoryHits = [];
     }
   }
 }

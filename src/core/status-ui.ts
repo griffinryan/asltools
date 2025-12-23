@@ -11,6 +11,7 @@ export interface UIExtras {
   transcript?: { text: string; isFinal: boolean; confidence: number } | null;
   micStatus?: 'off' | 'listening' | 'unavailable' | 'error';
   mode?: InteractionMode;
+  memory?: { hits: string[] } | null;
   llm?: {
     pending?: boolean;
     reply?: string;
@@ -47,6 +48,7 @@ export class StatusUI {
   private chatUserEl: HTMLElement | null;
   private chatBotEl: HTMLElement | null;
   private chatMetaEl: HTMLElement | null;
+  private chatMemoryEl: HTMLElement | null;
   private chatUserLabelEl: HTMLElement | null;
   private chatBotLabelEl: HTMLElement | null;
 
@@ -65,6 +67,7 @@ export class StatusUI {
     this.chatUserEl = document.getElementById('chatUser');
     this.chatBotEl = document.getElementById('chatBot');
     this.chatMetaEl = document.getElementById('chatMeta');
+    this.chatMemoryEl = document.getElementById('chatMemory');
     this.chatUserLabelEl = document.getElementById('chatUserLabel');
     this.chatBotLabelEl = document.getElementById('chatBotLabel');
   }
@@ -226,5 +229,10 @@ export class StatusUI {
     }
     parts.push(llm.safety?.blocked ? 'Safety: blocked' : 'Safety: clear');
     this.chatMetaEl.textContent = parts.join(' • ');
+
+    if (this.chatMemoryEl) {
+      const hits = extras?.memory?.hits ?? [];
+      this.chatMemoryEl.textContent = hits.length ? `Memory: ${hits.join(' • ')}` : 'Memory: none';
+    }
   }
 }

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { query, queryOne, withTransaction } from '../db';
 import { resolveUser } from '../user-context';
+import { embedTexts, toVectorSql } from '../embeddings';
 
 interface GuestBody {
   displayName?: string;
@@ -23,6 +24,11 @@ interface SystemVarsBody {
 
 interface MemoryBody {
   chunks: Array<{ text: string; tags?: string[] }>;
+}
+
+interface MemorySearchBody {
+  query: string;
+  limit?: number;
 }
 
 export async function coreRoutes(fastify: FastifyInstance) {
@@ -200,20 +206,73 @@ export async function coreRoutes(fastify: FastifyInstance) {
       return { error: 'invalid_body' };
     }
 
+    const texts = chunks.map((chunk) => chunk.text?.trim()).filter(Boolean) as string[];
+    let embeddings: number[][] | null = null;
+    try {
+      if (texts.length) embeddings = await embedTexts(texts);
+    } catch (err) {
+      request.log.warn({ err }, 'Embedding generation failed; storing text only');
+      embeddings = null;
+    }
+
     await withTransaction(async (client) => {
+      let index = 0;
       for (const chunk of chunks) {
         const text = chunk.text?.trim();
         if (!text) continue;
+        const embedding = embeddings ? embeddings[index] : null;
+        index += 1;
         await client.query(
           `
-            INSERT INTO memories (user_id, text, tags)
-            VALUES ($1, $2, $3)
+            INSERT INTO memories (user_id, text, tags, embedding)
+            VALUES ($1, $2, $3, $4)
           `,
-          [user.id, text, chunk.tags ?? []]
+          [user.id, text, chunk.tags ?? [], embedding ? toVectorSql(embedding) : null]
         );
       }
     });
 
     return { ok: true, saved: chunks.length };
+  });
+
+  fastify.post<{ Body: MemorySearchBody }>('/memories/search', async (request, reply) => {
+    const user = await resolveUser(request);
+    if (!user) {
+      reply.code(401);
+      return { error: 'unauthorized' };
+    }
+    const queryText = request.body?.query?.trim();
+    if (!queryText) {
+      reply.code(400);
+      return { error: 'invalid_body' };
+    }
+    const limit = Math.max(1, Math.min(8, request.body?.limit ?? 4));
+    let embedding: number[];
+    try {
+      const [vector] = await embedTexts([queryText]);
+      embedding = vector;
+    } catch (err) {
+      reply.code(500);
+      return { error: 'embedding_failed' };
+    }
+
+    const rows = await query<{
+      id: string;
+      text: string;
+      tags: string[];
+      created_at: string;
+      distance: number;
+    }>(
+      `
+        SELECT id, text, tags, created_at, (embedding <-> $2::vector) AS distance
+        FROM memories
+        WHERE user_id = $1 AND embedding IS NOT NULL
+        ORDER BY embedding <-> $2::vector
+        LIMIT $3
+      `,
+      [user.id, toVectorSql(embedding), limit]
+    );
+
+    return { memories: rows };
   });
 }

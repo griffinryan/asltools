@@ -12,7 +12,8 @@
 1) Copy env template:
    - `cp server/.env.example server/.env`
 2) Ensure `DATABASE_URL` points to your local or managed Postgres.
-3) Start the API server:
+3) Optional (for embeddings): set `OPENAI_API_KEY` and `OPENAI_EMBEDDING_MODEL`.
+4) Start the API server:
    - `npm run dev:server`
 
 ## Frontend setup

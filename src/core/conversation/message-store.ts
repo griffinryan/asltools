@@ -22,6 +22,14 @@ interface MemoryChunk {
   tags?: string[];
 }
 
+export interface MemoryHit {
+  id: string;
+  text: string;
+  tags: string[];
+  created_at: string;
+  distance: number;
+}
+
 function getApiBase(): string | null {
   const base = (import.meta as any).env?.VITE_API_BASE_URL as string | undefined;
   if (!base) return null;
@@ -120,5 +128,18 @@ export class MessageStore {
       },
       this.userId
     );
+  }
+
+  async searchMemories(query: string, limit = 4): Promise<MemoryHit[]> {
+    const response = await apiFetch<{ memories: MemoryHit[] }>(
+      this.baseUrl,
+      '/memories/search',
+      {
+        method: 'POST',
+        body: JSON.stringify({ query, limit })
+      },
+      this.userId
+    );
+    return response.memories;
   }
 }
