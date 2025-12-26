@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Realtime Vision Tools</title>
+    <link rel="preload" href="/avatars/anime_girl.glb" as="fetch" type="model/gltf-binary" crossorigin="anonymous" />
+    <link rel="preload" href="/src/styles/theme.css" as="style" />
+    <link rel="stylesheet" href="/src/styles/theme.css" media="print" onload="this.media='all'" />
+    <noscript>
+      <link rel="stylesheet" href="/src/styles/theme.css" />
+    </noscript>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        grid-template-rows: auto 1fr;
+        background: radial-gradient(circle at 15% 20%, rgba(140, 210, 255, 0.12), transparent 55%),
+          radial-gradient(circle at 85% 10%, rgba(120, 160, 255, 0.08), transparent 50%),
+          #05060a;
+      }
+      .app-shell {
+        display: contents;
+        opacity: 1;
+        transform: translateY(0);
+        transition: opacity 420ms ease, transform 520ms ease;
+      }
+      body.is-loading .app-shell {
+        opacity: 0;
+        transform: translateY(18px);
+        pointer-events: none;
+      }
+      body.is-ready .app-shell {
+        opacity: 1;
+        transform: translateY(0);
+        pointer-events: auto;
+      }
+      .loading-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 5;
+        display: grid;
+        place-items: center;
+        background: radial-gradient(circle at 30% 20%, rgba(154, 215, 255, 0.2), transparent 55%),
+          radial-gradient(circle at 80% 10%, rgba(120, 160, 255, 0.12), transparent 50%),
+          rgba(5, 6, 10, 0.92);
+        backdrop-filter: blur(18px);
+        transition: opacity 420ms ease, transform 520ms ease;
+      }
+      body.is-ready .loading-screen {
+        opacity: 0;
+        transform: translateY(-16px) scale(0.98);
+        pointer-events: none;
+      }
+      .loading-card {
+        width: min(420px, 84vw);
+        padding: 28px 26px;
+        border-radius: 22px;
+        border: 1px solid rgba(154, 215, 255, 0.25);
+        background: linear-gradient(160deg, rgba(10, 14, 24, 0.92), rgba(6, 8, 14, 0.98));
+        box-shadow: 0 20px 40px rgba(6, 12, 20, 0.45);
+        display: grid;
+        gap: 16px;
+      }
+      .loading-title {
+        font-size: 13px;
+        letter-spacing: 0.32em;
+        text-transform: uppercase;
+        color: rgba(231, 245, 255, 0.9);
+      }
+      .loading-metric {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-variant-numeric: tabular-nums;
+        font-size: 18px;
+      }
+      .loading-label {
+        font-size: 12px;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: rgba(200, 220, 245, 0.82);
+      }
+      .loading-bar {
+        position: relative;
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+      }
+      .loading-bar-fill {
+        position: absolute;
+        inset: 0;
+        width: 0%;
+        background: linear-gradient(90deg, rgba(154, 215, 255, 0.9), rgba(94, 255, 210, 0.7));
+        box-shadow: 0 0 18px rgba(154, 215, 255, 0.55);
+        transition: width 220ms ease;
+      }
+      .loading-detail {
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        color: rgba(210, 230, 255, 0.75);
+      }
+      .loading-orbit {
+        position: relative;
+        width: 52px;
+        height: 52px;
+        margin-top: 6px;
+        justify-self: center;
+      }
+      .loading-orbit::before,
+      .loading-orbit::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        border: 1px solid rgba(154, 215, 255, 0.35);
+        animation: orbitSpin 3s linear infinite;
+      }
+      .loading-orbit::after {
+        inset: 8px;
+        border-color: rgba(94, 255, 210, 0.45);
+        animation-duration: 2s;
+        animation-direction: reverse;
+      }
+      @keyframes orbitSpin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #appFireflyCanvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        z-index: 0;
+        display: block;
+        pointer-events: none;
+      }
+      .app-header {
+        padding: 20px 28px;
+        border-bottom: 1px solid var(--stroke);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        background: rgba(5, 6, 10, 0.35);
+        backdrop-filter: blur(16px);
+        position: relative;
+        z-index: 1;
+      }
+      .app-brand {
+        display: grid;
+        gap: 4px;
+      }
+      .app-brand span:first-child {
+        font-size: 12px;
+        letter-spacing: 0.22em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .app-brand span:last-child {
+        font-size: 24px;
+        letter-spacing: 0.08em;
+        text-shadow: 0 0 18px rgba(154, 215, 255, 0.2);
+      }
+      .controls {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .controls button {
+        padding: 10px 14px;
+        font-size: 12px;
+        letter-spacing: 0.18em;
+        background: rgba(255, 255, 255, 0.06);
+        border-color: rgba(154, 215, 255, 0.25);
+      }
+      main {
+        display: grid;
+        grid-template-rows: minmax(520px, 58vh) auto;
+        gap: 20px;
+        padding: 20px 28px 28px;
+        height: calc(100vh - 96px);
+        position: relative;
+        z-index: 1;
+      }
+      #stage {
+        border: 1px solid var(--stroke);
+        border-radius: 22px;
+        background: linear-gradient(135deg, rgba(12, 16, 24, 0.68), rgba(6, 8, 14, 0.8));
+        padding: 16px;
+        display: grid;
+        grid-template-rows: auto 1fr;
+        gap: 12px;
+        min-height: 520px;
+        box-shadow: var(--shadow);
+      }
+      #stageHeader {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 4px;
+      }
+      .stage-title {
+        font-size: 14px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: rgba(236, 244, 255, 0.85);
+        text-shadow: 0 0 16px rgba(154, 215, 255, 0.2);
+        animation: glowPulse 6s ease-in-out infinite;
+      }
+      #stageGrid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 14px;
+        height: 100%;
+      }
+      .pane {
+        position: relative;
+        border: 1px solid var(--stroke);
+        border-radius: 16px;
+        overflow: hidden;
+        background: radial-gradient(circle at 40% 40%, rgba(154, 215, 255, 0.08), rgba(5, 6, 10, 0.7));
+      }
+      #canvas,
+      #objectOverlay,
+      #webcam,
+      #avatarCanvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      #webcam {
+        filter: saturate(1.05);
+        opacity: 1;
+      }
+      #canvas {
+        pointer-events: none;
+        z-index: 2;
+      }
+      #objectOverlay {
+        pointer-events: none;
+        z-index: 3;
+      }
+      #avatarCanvas {
+        background: radial-gradient(circle at 50% 20%, rgba(154, 215, 255, 0.08), rgba(5, 6, 10, 0.9));
+      }
+      .pane-header {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        z-index: 4;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: 12px;
+        background: rgba(8, 10, 16, 0.6);
+        border: 1px solid var(--stroke);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .pane-header .badge {
+        font-size: 10px;
+        letter-spacing: 0.18em;
+        background: rgba(154, 215, 255, 0.12);
+        border-color: rgba(154, 215, 255, 0.25);
+        color: #d8f0ff;
+      }
+      #infoRow {
+        display: grid;
+        grid-template-columns: minmax(320px, 0.9fr) minmax(0, 1.1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      #conversationPanel {
+        padding: 18px;
+        border: 1px solid var(--stroke);
+        border-radius: 18px;
+        background: linear-gradient(135deg, rgba(12, 16, 24, 0.6), rgba(8, 11, 19, 0.75));
+        display: grid;
+        gap: 14px;
+        box-shadow: var(--shadow);
+      }
+      .chat-row {
+        display: grid;
+        grid-template-columns: 64px 1fr;
+        gap: 8px;
+        align-items: start;
+      }
+      .chat-label {
+        font-size: 11px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        opacity: 0.8;
+        margin-top: 6px;
+      }
+      .chat-bubble {
+        padding: 12px 16px;
+        border-radius: 14px;
+        background: rgba(10, 12, 18, 0.55);
+        border: 1px solid var(--stroke);
+        font-size: 14px;
+        line-height: 1.5;
+        min-height: 48px;
+      }
+      .chat-bubble.bot {
+        background: linear-gradient(135deg, rgba(154, 215, 255, 0.12), rgba(10, 12, 18, 0.55));
+        border-color: rgba(154, 215, 255, 0.25);
+      }
+      .chat-meta {
+        font-size: 11px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        opacity: 0.82;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px dashed rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.03);
+      }
+      #perceptionPanel {
+        margin-top: 12px;
+        padding: 18px;
+        border: 1px solid var(--stroke);
+        border-radius: 18px;
+        background: linear-gradient(135deg, rgba(10, 14, 24, 0.6), rgba(8, 11, 19, 0.75));
+        box-shadow: var(--shadow);
+      }
+      .section-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        margin-bottom: 8px;
+      }
+      .section-title span:first-child {
+        text-shadow: 0 0 16px rgba(154, 215, 255, 0.2);
+        animation: glowPulse 6s ease-in-out infinite;
+      }
+      .metric {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 8px;
+        font-variant-numeric: tabular-nums;
+      }
+      .badge {
+        background: rgba(154, 215, 255, 0.12);
+        border-color: rgba(154, 215, 255, 0.25);
+        color: #d8f0ff;
+      }
+      .save-status {
+        padding: 6px 12px;
+        border-radius: 999px;
+        font-size: 11px;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        border: 1px solid rgba(255, 255, 255, 0.15);
+        background: rgba(255, 255, 255, 0.04);
+        color: rgba(231, 245, 255, 0.8);
+      }
+      .save-status.is-hidden {
+        display: none;
+      }
+      .save-status[data-state="saved"] {
+        border-color: rgba(94,255,160,0.5);
+        background: rgba(94,255,160,0.12);
+        color: #b4ffd7;
+      }
+      .save-status[data-state="saving"] {
+        border-color: rgba(255,210,120,0.45);
+        background: rgba(255,210,120,0.12);
+        color: #ffe2b1;
+      }
+      .save-status[data-state="error"] {
+        border-color: rgba(255,110,110,0.5);
+        background: rgba(255,110,110,0.12);
+        color: #ffd0d0;
+      }
+      .perception-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+      }
+      .perception-card {
+        border: 1px solid var(--stroke);
+        border-radius: 14px;
+        padding: 14px;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.04), rgba(10, 12, 18, 0.35));
+      }
+      .perception-title {
+        font-size: 12px;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        margin: 8px 0 6px 0;
+      }
+      .presence-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      #transcriptPreview {
+        padding: 10px 12px;
+        border: 1px solid var(--stroke);
+        border-radius: 10px;
+        background: rgba(10, 12, 18, 0.45);
+        min-height: 38px;
+        font-size: 12px;
+        opacity: 0.9;
+      }
+      #motionPanel {
+        padding: 10px 12px;
+        border: 1px solid var(--stroke);
+        border-radius: 10px;
+        background: rgba(10, 12, 18, 0.45);
+        min-height: 58px;
+        font-size: 12px;
+        opacity: 0.9;
+      }
+      #llmReply {
+        padding: 12px;
+        border: 1px solid rgba(154, 215, 255, 0.25);
+        border-radius: 12px;
+        background: rgba(154, 215, 255, 0.12);
+        font-size: 13px;
+        line-height: 1.4;
+        min-height: 32px;
+      }
+      #llmMeta {
+        margin-top: 6px;
+        font-size: 12px;
+        opacity: 0.82;
+      }
+      #llmCues {
+        margin-top: 6px;
+        font-size: 12px;
+        opacity: 0.9;
+        padding: 8px;
+        border: 1px dashed rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        background: rgba(10, 12, 18, 0.45);
+      }
+      #memoryBlock {
+        display: grid;
+        gap: 8px;
+        padding: 14px;
+        border-radius: 14px;
+        border: 1px dashed rgba(255, 255, 255, 0.12);
+        background: rgba(10, 12, 18, 0.45);
+      }
+      .memory-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        font-size: 12px;
+        opacity: 0.85;
+      }
+      #memorySummary {
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      #memoryRecall {
+        font-size: 12px;
+        opacity: 0.8;
+      }
+      @keyframes glowPulse {
+        0% {
+          text-shadow: 0 0 10px rgba(154, 215, 255, 0.12);
+        }
+        50% {
+          text-shadow: 0 0 28px rgba(199, 232, 255, 0.3);
+        }
+        100% {
+          text-shadow: 0 0 10px rgba(154, 215, 255, 0.12);
+        }
+      }
+      @media (max-width: 980px) {
+        main {
+          height: auto;
+        }
+        #stageGrid {
+          grid-template-columns: 1fr;
+        }
+        #infoRow {
+          grid-template-columns: 1fr;
+        }
+      }
+      @media (max-width: 640px) {
+        .app-header {
+          flex-direction: column;
+          align-items: flex-start;
+        }
+        main {
+          padding: 16px 18px 24px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .loading-screen,
+        .app-shell,
+        .loading-bar-fill {
+          transition: none;
+        }
+        .loading-orbit::before,
+        .loading-orbit::after {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body class="is-loading">
+    <canvas id="appFireflyCanvas" aria-hidden="true"></canvas>
+    <div id="loadingScreen" class="loading-screen" role="status" aria-live="polite">
+      <div class="loading-card">
+        <div class="loading-title">Realtime Vision Tools</div>
+        <div class="loading-metric">
+          <span id="loadingLabel" class="loading-label">Warming up</span>
+          <span id="loadingPercent">0%</span>
+        </div>
+        <div class="loading-bar">
+          <div id="loadingBarFill" class="loading-bar-fill"></div>
+        </div>
+        <div id="loadingDetail" class="loading-detail">Preparing camera and models…</div>
+        <div class="loading-orbit" aria-hidden="true"></div>
+      </div>
+    </div>
+    <div id="appShell" class="app-shell">
+      <header class="app-header">
+        <div class="app-brand">
+          <span>Realtime Vision Tools</span>
+          <span>Realtime Visual Stack</span>
+        </div>
+        <div class="controls">
+          <span class="badge" id="userBadge">User: unknown</span>
+          <span class="save-status is-hidden" id="saveStatus" data-state="idle"></span>
+          <button id="start">Start</button>
+          <button id="stop">Stop</button>
+        </div>
+      </header>
+      <main>
+        <section id="stage">
+          <div id="stageHeader">
+            <div class="stage-title">Realtime split view</div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <span class="badge" id="avatarStatus">Avatar: idle</span>
+            </div>
+          </div>
+          <div id="stageGrid">
+            <div id="visionPane" class="pane">
+              <div class="pane-header">
+                <span>Webcam + HUD</span>
+                <span class="badge" id="trackerBadge">Tracker</span>
+              </div>
+              <canvas id="canvas"></canvas>
+              <canvas id="objectOverlay"></canvas>
+              <video id="webcam" playsinline muted></video>
+            </div>
+            <div id="avatarPane" class="pane">
+              <div class="pane-header">
+                <span>Avatar Preview</span>
+                <span class="badge" id="avatarBadge">Orbit to inspect</span>
+              </div>
+              <canvas id="avatarCanvas"></canvas>
+            </div>
+          </div>
+        </section>
+        <section id="infoRow">
+          <section id="conversationPanel">
+            <div class="section-title">
+              <span>Conversation</span>
+              <span class="badge" id="chatStatus">Live</span>
+            </div>
+            <div class="chat-row">
+              <div class="chat-label" id="chatUserLabel">You</div>
+              <div class="chat-bubble" id="chatUser">Waiting for speech…</div>
+            </div>
+            <div class="chat-row">
+              <div class="chat-label" id="chatBotLabel">Avatar</div>
+              <div class="chat-bubble bot" id="chatBot">Awaiting response…</div>
+            </div>
+            <div class="chat-meta" id="chatMeta">LLM: idle</div>
+            <div id="memoryBlock">
+              <div class="section-title">
+                <span>Memory</span>
+                <span id="memoryStatus" class="badge">DB: unknown</span>
+              </div>
+              <div class="memory-row">
+                <span id="memoryState">State: idle</span>
+                <span id="memoryUpdated">Last update: n/a</span>
+              </div>
+              <div id="memorySummary">No memory saved yet.</div>
+              <div id="memoryRecall">Recall: none</div>
+            </div>
+          </section>
+          <section id="perceptionPanel">
+            <div class="section-title">
+              <span>Perception</span>
+              <span id="modeBadge" class="badge">Mode: vision-only</span>
+            </div>
+            <div style="margin-bottom: 10px; font-size: 12px; opacity: 0.8;">
+              Live presence, affect, and motion signals alongside audio + LLM status.
+            </div>
+            <div class="perception-grid">
+              <div class="perception-card">
+                <div class="perception-title">Presence</div>
+                <div class="presence-row">
+                  <span id="presenceHands" class="badge">Hands: unknown</span>
+                  <span id="presenceFace" class="badge">Face: unknown</span>
+                  <span id="presencePose" class="badge">Pose: unknown</span>
+                </div>
+                <div class="perception-title">Affect</div>
+                <div id="affectBadge" class="badge">Affect: n/a</div>
+                <div class="perception-title">Motion</div>
+                <div id="motionPanel">No pose data yet.</div>
+              </div>
+              <div class="perception-card">
+                <div class="perception-title">Audio</div>
+                <div style="display:flex; gap:8px; flex-wrap: wrap; margin-bottom: 6px;">
+                  <span id="micBadge" class="badge">Mic: off</span>
+                </div>
+                <div class="perception-title">Transcript</div>
+                <div id="transcriptPreview">No transcript yet.</div>
+                <div class="perception-title">LLM response + cues</div>
+                <div id="llmReply">Not requested yet.</div>
+                <div id="llmMeta"></div>
+                <div id="llmCues">No cues yet.</div>
+              </div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -15,10 +15,16 @@ import { PcmPlayer } from './audio/pcm-player';
 import { ObjectDetectorRunner } from '../vision/object-detector';
 import { ObjectOverlay } from '../vision/object-overlay';
 import { VisualContextBuilder } from './conversation/visual-context';
+import { MessageStore } from './conversation/message-store';
+import type { AuthState } from './auth';
+import type { LoadingController } from './loading-controller';
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
 
 export class App {
+  private displayName: string;
+  private auth: AuthState;
+  private loading: LoadingController | null;
   private videoEl: HTMLVideoElement | null = null;
   private canvasEl: HTMLCanvasElement | null = null;
   private objectCanvas: HTMLCanvasElement | null = null;
@@ -53,16 +59,32 @@ export class App {
   private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
   private realtimeStatus: RealtimeStatus = 'idle';
+  private messageStore: MessageStore | null = null;
+  private messageBuffer: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  private saveStatusEl: HTMLElement | null = null;
+  private saveStatusTimeout: number | null = null;
+  private memoryHits: string[] = [];
+  private memoryStatus: 'connected' | 'offline' = 'offline';
+  private memoryState: 'idle' | 'saving' | 'saved' | 'error' = 'idle';
+  private memorySummary: string | null = null;
+  private memoryUpdatedAt: string | null = null;
 
   private rafId: number | null = null;
   private lastFrame = performance.now();
   private running = false;
+
+  constructor(options: { displayName: string; auth: AuthState; loading?: LoadingController }) {
+    this.displayName = options.displayName;
+    this.auth = options.auth;
+    this.loading = options.loading ?? null;
+  }
 
   async initialize(): Promise<void> {
     this.videoEl = document.getElementById('webcam') as HTMLVideoElement | null;
     this.canvasEl = document.getElementById('canvas') as HTMLCanvasElement | null;
     this.objectCanvas = document.getElementById('objectOverlay') as HTMLCanvasElement | null;
     this.avatarCanvas = document.getElementById('avatarCanvas') as HTMLCanvasElement | null;
+    this.saveStatusEl = document.getElementById('saveStatus');
 
     if (!this.videoEl || !this.canvasEl || !this.objectCanvas) {
       throw new Error('Canvas or video element missing from DOM');
@@ -84,6 +106,7 @@ export class App {
       trackerStateEl: document.getElementById('trackerState')
     });
     this.statusUI = new StatusUI();
+    this.statusUI.setUserName(this.displayName);
     this.objectDetector = new ObjectDetectorRunner(this.videoEl, {
       maxHz: 3,
       scoreThreshold: 0.5,
@@ -98,15 +121,49 @@ export class App {
     this.visualContext = new VisualContextBuilder({ minIntervalMs: 1250, maxObjects: 4 });
     this.setupRealtime();
     this.motion = new MotionEstimator(this.tracker.getBuffers());
-    this.setupAvatar();
+    const avatarPromise = this.setupAvatar();
+    try {
+      this.loading?.updatePhase('memory', 0.15, 'Syncing memory');
+      this.loading?.setDetail('Connecting memory store…');
+      this.messageStore = await MessageStore.create(this.auth);
+      this.memoryStatus = this.messageStore ? 'connected' : 'offline';
+    } catch (err) {
+      console.warn('Message persistence unavailable', err);
+      this.messageStore = null;
+      this.memoryStatus = 'offline';
+    }
+    await this.loadRecentMemories();
+    this.loading?.completePhase('memory', 'Memory ready');
+    this.setSaveStatus('idle');
 
-    await this.objectDetector.initialize();
+    this.loading?.updatePhase('object', 0.2, 'Booting vision models');
+    this.loading?.setDetail('Loading object detector…');
+    const objectPromise = this.objectDetector
+      .initialize()
+      .then(() => {
+        this.loading?.completePhase('object', 'Object detector ready');
+      })
+      .catch((err) => {
+        this.loading?.setDetail('Object detector failed.');
+        throw err;
+      });
 
-    await this.tracker.initialize();
+    this.loading?.updatePhase('tracker', 0.2, 'Requesting camera');
+    this.loading?.setDetail('Requesting camera access…');
+    const trackerPromise = this.tracker
+      .initialize()
+      .then(() => {
+        this.loading?.completePhase('tracker', 'Camera ready');
+      })
+      .catch((err) => {
+        this.loading?.setDetail('Camera permission required.');
+        throw err;
+      });
+
+    await Promise.all([objectPromise, trackerPromise, avatarPromise]);
     this.hud.setSharedArrayBufferStatus(
       typeof SharedArrayBuffer !== 'undefined' && crossOriginIsolated
     );
-
   }
 
   async start(): Promise<void> {
@@ -153,6 +210,7 @@ export class App {
     this.lastConversation = null;
     this.objectDetector?.clear();
     this.objectOverlay?.clear();
+    void this.persistConversationMemory();
   }
 
   private frame = (timestamp: number) => {
@@ -192,6 +250,13 @@ export class App {
           transcript: this.transcript,
           micStatus: this.micStatus,
           mode: this.getInteractionMode(),
+          memory: {
+            hits: this.memoryHits,
+            status: this.memoryStatus,
+            state: this.memoryState,
+            summary: this.memorySummary ?? undefined,
+            updatedAt: this.memoryUpdatedAt ?? undefined
+          },
           llm: this.lastConversation
             ? {
                 pending: this.llmPending,
@@ -219,12 +284,19 @@ export class App {
     }
     this.pcm = new PcmPlayer();
     const chatStatusEl = document.getElementById('chatStatus');
+    const instructions = [
+      `You are speaking with ${this.displayName}.`,
+      'Use their name naturally when it fits.',
+      'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.'
+    ].join(' ');
+
     this.realtime = new RealtimeSession({
       apiKey,
       baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
       model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
       voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
       sampleRate: 24000,
+      instructions,
       onStatus: (state) => {
         this.realtimeStatus = state;
         if (chatStatusEl) {
@@ -251,6 +323,13 @@ export class App {
         };
         if (update.isFinal) {
           this.llmPending = true;
+          if (update.text) {
+            void this.messageStore?.persist('user', update.text, {
+              confidence: update.confidence ?? 0.5
+            });
+            this.messageBuffer.push({ role: 'user', content: update.text });
+            void this.injectMemoryContext(update.text);
+          }
         }
       },
       onReply: (payload) => {
@@ -270,6 +349,10 @@ export class App {
           this.animationDirector.setAnimationPlan(payload.animation);
         }
         this.lastConversation.latencyMs = performance.now() - started;
+        if (payload.text) {
+          void this.messageStore?.persist('assistant', payload.text);
+          this.messageBuffer.push({ role: 'assistant', content: payload.text });
+        }
       },
       onAudio: (pcm) => {
         this.pcm?.enqueue(pcm, 24000);
@@ -282,10 +365,12 @@ export class App {
     this.animationDirector.setProsody(prosody);
   }
 
-  private setupAvatar(): void {
-    if (!this.avatarCanvas) return;
+  private setupAvatar(): Promise<void> {
+    if (!this.avatarCanvas) return Promise.resolve();
     const statusEl = document.getElementById('avatarStatus');
-    import('../rendering/avatar-three')
+    this.loading?.updatePhase('avatar', 0.15, 'Loading avatar');
+    this.loading?.setDetail('Preparing avatar renderer…');
+    return import('../rendering/avatar-three')
       .then(({ ThreeAvatarRenderer: Renderer }) => {
         this.animator = new AnimationEngine();
         this.animationDirector = new AnimationDirector();
@@ -303,6 +388,8 @@ export class App {
             return this.animator ? this.animator.update(delta, elapsed) : false;
           }
         });
+        this.loading?.updatePhase('avatar', 0.45, 'Streaming avatar');
+        this.loading?.setDetail('Streaming avatar model…');
         return this.avatarRenderer.load(
           '/avatars/anime_girl.glb',
           (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl)
@@ -328,10 +415,14 @@ export class App {
             this.animator.enableClipBase(true);
           }
         }
+        this.loading?.completePhase('avatar', 'Avatar ready');
+        this.loading?.setDetail('Finalizing interface…');
       })
       .catch((err: unknown) => {
         console.error('Failed to load avatar', err);
         this.updateAvatarStatus('error', statusEl);
+        this.loading?.setDetail('Avatar failed to load.');
+        throw err;
       });
   }
 
@@ -383,4 +474,156 @@ export class App {
       }
     }
   }
+
+  private setSaveStatus(state: 'idle' | 'saving' | 'saved' | 'error', label?: string): void {
+    if (!this.saveStatusEl) return;
+    if (this.saveStatusTimeout) {
+      window.clearTimeout(this.saveStatusTimeout);
+      this.saveStatusTimeout = null;
+    }
+    this.saveStatusEl.dataset.state = state;
+    this.memoryState = state;
+    if (state === 'idle') {
+      this.saveStatusEl.classList.add('is-hidden');
+    } else {
+      this.saveStatusEl.classList.remove('is-hidden');
+    }
+    if (label) {
+      this.saveStatusEl.textContent = label;
+      return;
+    }
+    if (state === 'saving') this.saveStatusEl.textContent = 'Saving';
+    else if (state === 'saved') this.saveStatusEl.textContent = 'Saved';
+    else if (state === 'error') this.saveStatusEl.textContent = 'Save failed';
+    else this.saveStatusEl.textContent = '';
+
+    if (state === 'saved' || state === 'error') {
+      this.saveStatusTimeout = window.setTimeout(() => {
+        this.setSaveStatus('idle');
+      }, 2200);
+    }
+  }
+
+  private buildMemoryChunks(): Array<{ text: string; tags: string[] }> {
+    const recent = this.messageBuffer.slice(-8);
+    if (recent.length === 0) return [];
+    const combined = recent
+      .map((entry) => `${entry.role === 'user' ? this.displayName : 'assistant'}: ${entry.content}`)
+      .join(' | ');
+    const chunks: Array<{ text: string; tags: string[] }> = [];
+    const maxChars = 520;
+    for (let i = 0; i < combined.length; i += maxChars) {
+      const text = combined.slice(i, i + maxChars);
+      if (!text.trim()) continue;
+      chunks.push({ text, tags: [] });
+    }
+    const tagSource = recent.map((entry) => entry.content).join(' ');
+    const tags = extractTags(tagSource);
+    return chunks.map((chunk) => ({ text: chunk.text, tags }));
+  }
+
+  private async persistConversationMemory(): Promise<void> {
+    if (!this.messageStore) return;
+    const chunks = this.buildMemoryChunks();
+    if (!chunks.length) return;
+    this.setSaveStatus('saving');
+    try {
+      await this.messageStore.ingestMemories(chunks);
+      this.memorySummary = buildSummaryFromChunks(chunks);
+      this.memoryUpdatedAt = new Date().toLocaleTimeString();
+      this.setSaveStatus('saved');
+      this.messageBuffer = [];
+    } catch (err) {
+      console.warn('Failed to save memory chunks', err);
+      this.setSaveStatus('error');
+    }
+  }
+
+  private async injectMemoryContext(query: string): Promise<void> {
+    if (!this.messageStore || !this.realtime) return;
+    try {
+      const memories = await this.messageStore.searchMemories(query, 4);
+      this.memoryHits = memories.map((memory) => memory.text);
+      if (this.memoryHits.length) {
+        const context = this.memoryHits.join(' | ');
+        this.realtime.sendSystemText(`Memory context: ${context}`);
+      }
+    } catch (err) {
+      console.warn('Memory search failed', err);
+      this.memoryHits = [];
+    }
+  }
+
+  private async loadRecentMemories(): Promise<void> {
+    if (!this.messageStore) return;
+    try {
+      const memories = await this.messageStore.fetchRecentMemories(3);
+      this.memoryHits = memories.map((memory) => memory.text);
+      if (memories[0]) {
+        this.memorySummary = truncateText(memories[0].text, 240);
+        this.memoryUpdatedAt = new Date(memories[0].created_at).toLocaleTimeString();
+      }
+    } catch (err) {
+      console.warn('Failed to load recent memories', err);
+      this.memoryHits = [];
+    }
+  }
+}
+
+const STOPWORDS = new Set([
+  'the',
+  'and',
+  'this',
+  'that',
+  'with',
+  'from',
+  'have',
+  'your',
+  'what',
+  'when',
+  'where',
+  'will',
+  'just',
+  'like',
+  'about',
+  'into',
+  'they',
+  'them',
+  'then',
+  'there',
+  'were',
+  'been',
+  'are',
+  'but',
+  'for',
+  'you',
+  'was',
+  'not'
+]);
+
+function extractTags(text: string): string[] {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\\s]/g, ' ')
+    .split(/\\s+/)
+    .filter((token) => token.length >= 4 && !STOPWORDS.has(token));
+  const scores = new Map<string, number>();
+  for (const token of tokens) {
+    scores.set(token, (scores.get(token) ?? 0) + 1);
+  }
+  return Array.from(scores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([token]) => token);
+}
+
+function buildSummaryFromChunks(chunks: Array<{ text: string }>): string {
+  const combined = chunks.map((chunk) => chunk.text).join(' ');
+  return truncateText(combined, 240);
+}
+
+function truncateText(text: string, maxLength: number): string {
+  const clean = text.replace(/\\s+/g, ' ').trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, Math.max(0, maxLength - 1))}…`;
 }
