@@ -54,6 +54,7 @@ export class App {
     | null = null;
   private llmPending = false;
   private llmPendingSince: number | null = null;
+  private realtimeError: string | null = null;
   private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
 
@@ -148,9 +149,11 @@ export class App {
     if (micPromise) {
       try {
         await micPromise;
+        this.realtimeError = null;
       } catch (err) {
         console.error('Microphone permission denied', err);
         this.micStatus = 'error';
+        this.realtimeError = 'Microphone permission denied';
       }
     }
     if (this.realtime) {
@@ -159,9 +162,11 @@ export class App {
       } else {
         try {
           await this.realtime.start();
+          this.realtimeError = null;
         } catch (err) {
           console.error('Realtime failed to start', err);
-          this.micStatus = 'error';
+          this.micStatus = 'off';
+          this.realtimeError = 'Realtime connection failed';
           this.llmPending = false;
           this.llmPendingSince = null;
         }
@@ -184,6 +189,7 @@ export class App {
     this.hud?.setTrackerState('idle');
     this.llmPending = false;
     this.llmPendingSince = null;
+    this.realtimeError = null;
     this.lastConversation = null;
     this.objectDetector?.clear();
     this.objectOverlay?.clear();
@@ -225,6 +231,7 @@ export class App {
         {
           transcript: this.transcript,
           micStatus: this.micStatus,
+          realtimeError: this.realtimeError,
           mode: this.getInteractionMode(),
           llm: this.lastConversation
             ? {
@@ -273,16 +280,22 @@ export class App {
         }
         if (state === 'connected') {
           this.micStatus = 'listening';
+          this.realtimeError = null;
         } else if (state === 'connecting') {
           if (this.micStatus !== 'error') {
             this.micStatus = 'unavailable';
           }
+          this.realtimeError = null;
         } else if (state === 'error') {
-          this.micStatus = 'error';
+          if (this.micStatus !== 'error') {
+            this.micStatus = 'off';
+          }
           this.llmPending = false;
           this.llmPendingSince = null;
+          this.realtimeError = this.realtimeError ?? 'Realtime session error';
         } else {
           this.micStatus = 'off';
+          this.realtimeError = null;
         }
       },
       onTranscript: (update) => {
@@ -318,6 +331,12 @@ export class App {
       },
       onAudio: (pcm) => {
         this.pcm?.enqueue(pcm, 24000);
+      },
+      onError: (err) => {
+        const payload = err as { code?: string; message?: string } | undefined;
+        const code = payload?.code ?? 'realtime_error';
+        const message = payload?.message ?? 'Realtime error';
+        this.realtimeError = `${code}: ${message}`;
       }
     });
   }

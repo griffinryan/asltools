@@ -10,6 +10,7 @@ export type InteractionMode = 'audio+vision' | 'vision-only' | 'audio-only';
 export interface UIExtras {
   transcript?: { text: string; isFinal: boolean; confidence: number } | null;
   micStatus?: 'off' | 'listening' | 'unavailable' | 'error';
+  realtimeError?: string | null;
   mode?: InteractionMode;
   llm?: {
     pending?: boolean;
@@ -122,6 +123,10 @@ export class StatusUI {
       this.transcriptEl.textContent = 'Microphone permission required.';
       return;
     }
+    if (extras?.realtimeError) {
+      this.transcriptEl.textContent = `Realtime error: ${extras.realtimeError}`;
+      return;
+    }
     if (!t || !t.text) {
       this.transcriptEl.textContent = 'No transcript yet.';
       return;
@@ -199,6 +204,8 @@ export class StatusUI {
     const t = extras?.transcript;
     if (extras?.micStatus === 'error') {
       this.chatUserEl.textContent = 'Microphone permission required.';
+    } else if (extras?.realtimeError) {
+      this.chatUserEl.textContent = `Realtime error: ${extras.realtimeError}`;
     } else {
       const userText = t?.text ? t.text : 'Waiting for speech…';
       this.chatUserEl.textContent = t?.isFinal ? userText : `${userText} …`;

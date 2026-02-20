@@ -53,11 +53,11 @@ export class RealtimeSession {
   private mic: MicStream | null = null;
   private closing = false;
   private readyForAudio = false;
-  private hasPendingAudio = false;
   private responseRequested = false;
   private transcriptText = '';
   private responseText = '';
   private responseTranscript = '';
+  private eventSeq = 0;
 
   constructor(options: RealtimeSessionOptions) {
     this.apiKey = options.apiKey ?? import.meta.env.VITE_OPENAI_API_KEY;
@@ -92,7 +92,6 @@ export class RealtimeSession {
   async stop(): Promise<void> {
     this.closing = true;
     this.readyForAudio = false;
-    this.hasPendingAudio = false;
     this.responseRequested = false;
     this.transcriptText = '';
     this.responseText = '';
@@ -164,39 +163,35 @@ export class RealtimeSession {
     const instructions =
       this.instructions ??
       'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.';
-    this.safeSend(
-      JSON.stringify({
-        type: 'session.update',
-        session: {
-          voice: this.voice,
-          instructions,
-          modalities: ['audio', 'text'],
-          input_audio_format: 'pcm16',
-          output_audio_format: 'pcm16',
-          input_audio_transcription: { model: 'gpt-4o-transcribe' },
-          turn_detection: {
-            type: 'server_vad',
-            create_response: false,
-            interrupt_response: true
-          }
+    this.sendJson({
+      type: 'session.update',
+      session: {
+        voice: this.voice,
+        instructions,
+        modalities: ['audio', 'text'],
+        input_audio_format: 'pcm16',
+        output_audio_format: 'pcm16',
+        input_audio_transcription: { model: 'gpt-4o-transcribe' },
+        turn_detection: {
+          type: 'server_vad',
+          create_response: false,
+          interrupt_response: true
         }
-      })
-    );
+      }
+    });
   }
 
   sendInputText(text: string, options?: { requestResponse?: boolean }): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.safeSend(
-      JSON.stringify({
-        type: 'conversation.item.create',
-        item: {
-          type: 'message',
-          role: 'user',
-          content: [{ type: 'input_text', text: trimmed }]
-        }
-      })
-    );
+    this.sendJson({
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: trimmed }]
+      }
+    });
     if (options?.requestResponse ?? true) {
       this.requestResponse();
     }
@@ -205,16 +200,14 @@ export class RealtimeSession {
   sendSystemText(text: string, options?: { requestResponse?: boolean }): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.safeSend(
-      JSON.stringify({
-        type: 'conversation.item.create',
-        item: {
-          type: 'message',
-          role: 'system',
-          content: [{ type: 'input_text', text: trimmed }]
-        }
-      })
-    );
+    this.sendJson({
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role: 'system',
+        content: [{ type: 'input_text', text: trimmed }]
+      }
+    });
     if (options?.requestResponse) {
       this.requestResponse();
     }
@@ -225,7 +218,6 @@ export class RealtimeSession {
     const audio = encodePcmToBase64(frame);
     try {
       this.ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio }));
-      this.hasPendingAudio = true;
     } catch (err) {
       console.warn('realtime audio send failed', err);
     }
@@ -268,10 +260,6 @@ export class RealtimeSession {
         this.transcriptText = '';
         break;
       case 'input_audio_buffer.speech_stopped':
-        this.flushAudioTurn();
-        break;
-      case 'input_audio_buffer.committed':
-        this.hasPendingAudio = false;
         break;
       case 'conversation.item.input_audio_transcription.delta':
       case 'conversation.item.input_audio_transcription.completed': {
@@ -342,10 +330,7 @@ export class RealtimeSession {
         break;
       }
       case 'error':
-        console.error('realtime server error', json);
-        this.onStatus?.('error');
-        this.onError?.(json);
-        this.responseRequested = false;
+        this.handleServerError(json);
         break;
       default:
         break;
@@ -363,20 +348,40 @@ export class RealtimeSession {
     }
   }
 
-  private flushAudioTurn(): void {
-    if (!this.hasPendingAudio) return;
-    const committed = this.safeSend(JSON.stringify({ type: 'input_audio_buffer.commit' }));
-    if (!committed) return;
-    this.hasPendingAudio = false;
-    this.requestResponse();
+  private sendJson(message: Record<string, unknown>): string | null {
+    const eventId = this.nextEventId();
+    const sent = this.safeSend(JSON.stringify({ event_id: eventId, ...message }));
+    return sent ? eventId : null;
   }
 
   private requestResponse(): void {
     if (this.responseRequested) return;
-    const sent = this.safeSend(JSON.stringify({ type: 'response.create' }));
+    const sent = this.sendJson({ type: 'response.create' });
     if (sent) {
       this.responseRequested = true;
     }
+  }
+
+  private nextEventId(): string {
+    this.eventSeq += 1;
+    return `rt_${Date.now()}_${this.eventSeq}`;
+  }
+
+  private handleServerError(json: any): void {
+    const err = json?.error ?? json;
+    const code = String(err?.code ?? 'unknown');
+    const message = String(err?.message ?? 'Realtime error');
+    const eventId = err?.event_id ?? json?.event_id;
+
+    if (code === 'input_audio_buffer_commit_empty') {
+      console.warn('Realtime non-fatal error', { code, message, eventId });
+      return;
+    }
+
+    console.error('realtime server error', { code, message, eventId, raw: json });
+    this.onStatus?.('error');
+    this.onError?.({ code, message, eventId, raw: json });
+    this.responseRequested = false;
   }
 }
 
