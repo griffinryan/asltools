@@ -87,8 +87,14 @@ export class ObjectDetectorRunner {
       });
       this.status = 'ready';
     } catch (err) {
-      console.error('Failed to initialize object detector', err);
+      console.error('Failed to initialize object detector', {
+        error: err,
+        wasmPath: this.wasmPath,
+        modelPath: this.modelPath,
+        delegate: 'GPU'
+      });
       this.status = 'error';
+      throw err;
     }
   }
 

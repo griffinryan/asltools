@@ -53,6 +53,7 @@ export class App {
       }
     | null = null;
   private llmPending = false;
+  private llmPendingSince: number | null = null;
   private realtime: RealtimeSession | null = null;
   private pcm: PcmPlayer | null = null;
 
@@ -160,6 +161,9 @@ export class App {
           await this.realtime.start();
         } catch (err) {
           console.error('Realtime failed to start', err);
+          this.micStatus = 'error';
+          this.llmPending = false;
+          this.llmPendingSince = null;
         }
       }
     } else {
@@ -179,6 +183,7 @@ export class App {
     this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.llmPending = false;
+    this.llmPendingSince = null;
     this.lastConversation = null;
     this.objectDetector?.clear();
     this.objectOverlay?.clear();
@@ -274,6 +279,8 @@ export class App {
           }
         } else if (state === 'error') {
           this.micStatus = 'error';
+          this.llmPending = false;
+          this.llmPendingSince = null;
         } else {
           this.micStatus = 'off';
         }
@@ -286,11 +293,15 @@ export class App {
         };
         if (update.isFinal) {
           this.llmPending = true;
+          this.llmPendingSince = performance.now();
         }
       },
       onReply: (payload) => {
-        const started = performance.now();
+        const now = performance.now();
+        const latencyMs =
+          this.llmPendingSince !== null ? Math.max(0, now - this.llmPendingSince) : 0;
         this.llmPending = false;
+        this.llmPendingSince = null;
         this.lastConversation = {
           response: {
             reply: payload.text,
@@ -298,13 +309,12 @@ export class App {
             prosody: payload.prosody,
             animation: payload.animation
           },
-          latencyMs: 0
+          latencyMs
         };
         this.applyProsody(payload.prosody);
         if (this.animationDirector) {
           this.animationDirector.setAnimationPlan(payload.animation);
         }
-        this.lastConversation.latencyMs = performance.now() - started;
       },
       onAudio: (pcm) => {
         this.pcm?.enqueue(pcm, 24000);
@@ -422,7 +432,7 @@ export class App {
         frame: { width: this.videoEl.videoWidth, height: this.videoEl.videoHeight }
       });
       if (summary) {
-        this.realtime?.sendInputText(summary);
+        this.realtime?.sendSystemText(summary, { requestResponse: false });
       }
     }
   }

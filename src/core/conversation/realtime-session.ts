@@ -53,7 +53,11 @@ export class RealtimeSession {
   private mic: MicStream | null = null;
   private closing = false;
   private readyForAudio = false;
+  private hasPendingAudio = false;
+  private responseRequested = false;
+  private transcriptText = '';
   private responseText = '';
+  private responseTranscript = '';
 
   constructor(options: RealtimeSessionOptions) {
     this.apiKey = options.apiKey ?? import.meta.env.VITE_OPENAI_API_KEY;
@@ -88,6 +92,11 @@ export class RealtimeSession {
   async stop(): Promise<void> {
     this.closing = true;
     this.readyForAudio = false;
+    this.hasPendingAudio = false;
+    this.responseRequested = false;
+    this.transcriptText = '';
+    this.responseText = '';
+    this.responseTranscript = '';
     if (this.mic) {
       await this.mic.stop();
       this.mic = null;
@@ -164,13 +173,18 @@ export class RealtimeSession {
           modalities: ['audio', 'text'],
           input_audio_format: 'pcm16',
           output_audio_format: 'pcm16',
-          input_audio_transcription: { model: 'gpt-4o-transcribe' }
+          input_audio_transcription: { model: 'gpt-4o-transcribe' },
+          turn_detection: {
+            type: 'server_vad',
+            create_response: false,
+            interrupt_response: true
+          }
         }
       })
     );
   }
 
-  sendInputText(text: string): void {
+  sendInputText(text: string, options?: { requestResponse?: boolean }): void {
     const trimmed = text.trim();
     if (!trimmed) return;
     this.safeSend(
@@ -183,9 +197,12 @@ export class RealtimeSession {
         }
       })
     );
+    if (options?.requestResponse ?? true) {
+      this.requestResponse();
+    }
   }
 
-  sendSystemText(text: string): void {
+  sendSystemText(text: string, options?: { requestResponse?: boolean }): void {
     const trimmed = text.trim();
     if (!trimmed) return;
     this.safeSend(
@@ -198,6 +215,9 @@ export class RealtimeSession {
         }
       })
     );
+    if (options?.requestResponse) {
+      this.requestResponse();
+    }
   }
 
   private sendAudio(frame: Int16Array): void {
@@ -205,6 +225,7 @@ export class RealtimeSession {
     const audio = encodePcmToBase64(frame);
     try {
       this.ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio }));
+      this.hasPendingAudio = true;
     } catch (err) {
       console.warn('realtime audio send failed', err);
     }
@@ -242,11 +263,30 @@ export class RealtimeSession {
         this.readyForAudio = true;
         void this.startMic();
         break;
-      case 'conversation.item.retrieved':
+      case 'input_audio_buffer.speech_started':
+        this.responseRequested = false;
+        this.transcriptText = '';
+        break;
+      case 'input_audio_buffer.speech_stopped':
+        this.flushAudioTurn();
+        break;
+      case 'input_audio_buffer.committed':
+        this.hasPendingAudio = false;
+        break;
+      case 'conversation.item.input_audio_transcription.delta':
       case 'conversation.item.input_audio_transcription.completed': {
+        const isFinal = type.endsWith('.completed');
         const transcript = extractTranscript(json);
-        if (transcript) {
-          this.onTranscript?.({ text: transcript, isFinal: true });
+        if (isFinal) {
+          const finalText = transcript || this.transcriptText;
+          if (finalText) {
+            this.onTranscript?.({ text: finalText, isFinal: true });
+          }
+          this.transcriptText = '';
+          this.requestResponse();
+        } else if (transcript) {
+          this.transcriptText += transcript;
+          this.onTranscript?.({ text: this.transcriptText, isFinal: false });
         }
         break;
       }
@@ -266,6 +306,14 @@ export class RealtimeSession {
         }
         break;
       }
+      case 'response.audio_transcript.delta':
+      case 'response.output_audio_transcript.delta': {
+        const delta = json?.delta ?? json?.transcript ?? '';
+        if (typeof delta === 'string') {
+          this.responseTranscript += delta;
+        }
+        break;
+      }
       case 'response.text.done':
       case 'response.output_text.done': {
         const textValue = json?.text ?? json?.content ?? json?.output_text;
@@ -274,31 +322,60 @@ export class RealtimeSession {
         }
         break;
       }
+      case 'response.audio_transcript.done':
+      case 'response.output_audio_transcript.done': {
+        const textValue = json?.transcript ?? json?.text;
+        if (typeof textValue === 'string') {
+          this.responseTranscript = textValue;
+        }
+        break;
+      }
       case 'response.done': {
         const fallbackText = extractResponseText(json);
-        const finalText = this.responseText || fallbackText;
+        const finalText = this.responseText || this.responseTranscript || fallbackText;
         if (finalText) {
           this.onReply?.({ text: finalText });
         }
         this.responseText = '';
+        this.responseTranscript = '';
+        this.responseRequested = false;
         break;
       }
       case 'error':
         console.error('realtime server error', json);
         this.onStatus?.('error');
         this.onError?.(json);
+        this.responseRequested = false;
         break;
       default:
         break;
     }
   }
 
-  private safeSend(payload: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  private safeSend(payload: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
       this.ws.send(payload);
+      return true;
     } catch (err) {
       console.warn('realtime send failed', err);
+      return false;
+    }
+  }
+
+  private flushAudioTurn(): void {
+    if (!this.hasPendingAudio) return;
+    const committed = this.safeSend(JSON.stringify({ type: 'input_audio_buffer.commit' }));
+    if (!committed) return;
+    this.hasPendingAudio = false;
+    this.requestResponse();
+  }
+
+  private requestResponse(): void {
+    if (this.responseRequested) return;
+    const sent = this.safeSend(JSON.stringify({ type: 'response.create' }));
+    if (sent) {
+      this.responseRequested = true;
     }
   }
 }
@@ -328,12 +405,18 @@ function decodeBase64ToPcm(base64: string): Int16Array | null {
 }
 
 function extractTranscript(event: any): string | null {
+  if (typeof event?.delta === 'string') return event.delta;
   if (typeof event?.transcript === 'string') return event.transcript;
+  if (typeof event?.text === 'string') return event.text;
   const item = event?.item;
   const content = Array.isArray(item?.content) ? item.content : [];
   for (const entry of content) {
     if (typeof entry?.transcript === 'string') return entry.transcript;
+    if (typeof entry?.delta === 'string') return entry.delta;
     if (entry?.type === 'input_audio' && typeof entry?.text === 'string') return entry.text;
+    if (entry?.type === 'input_audio_transcription' && typeof entry?.text === 'string') {
+      return entry.text;
+    }
     if (entry?.type === 'text' && typeof entry?.text === 'string') return entry.text;
   }
   return null;
@@ -346,6 +429,8 @@ function extractResponseText(event: any): string | null {
     const content = Array.isArray(item?.content) ? item.content : [];
     for (const entry of content) {
       if (typeof entry?.text === 'string') return entry.text;
+      if (typeof entry?.transcript === 'string') return entry.transcript;
+      if (typeof entry?.output_text === 'string') return entry.output_text;
     }
   }
   return null;

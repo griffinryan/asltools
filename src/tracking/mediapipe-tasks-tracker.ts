@@ -140,36 +140,45 @@ export class TasksTracker implements Tracker {
 
   private async loadTasks(): Promise<void> {
     if (this.fileset) return;
+    try {
+      this.fileset = await FilesetResolver.forVisionTasks(this.wasmPath);
 
-    this.fileset = await FilesetResolver.forVisionTasks(this.wasmPath);
+      this.handLandmarker = await HandLandmarker.createFromOptions(this.fileset, {
+        baseOptions: {
+          modelAssetPath: this.modelPaths.hand,
+          delegate: 'GPU'
+        },
+        runningMode: 'VIDEO',
+        numHands: 2
+      });
 
-    this.handLandmarker = await HandLandmarker.createFromOptions(this.fileset, {
-      baseOptions: {
-        modelAssetPath: this.modelPaths.hand,
+      this.poseLandmarker = await PoseLandmarker.createFromOptions(this.fileset, {
+        baseOptions: {
+          modelAssetPath: this.modelPaths.pose,
+          delegate: 'GPU'
+        },
+        runningMode: 'VIDEO',
+        outputSegmentationMasks: false
+      });
+
+      this.faceLandmarker = await FaceLandmarker.createFromOptions(this.fileset, {
+        baseOptions: {
+          modelAssetPath: this.modelPaths.face,
+          delegate: 'GPU'
+        },
+        runningMode: 'VIDEO',
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: false
+      });
+    } catch (err) {
+      console.error('Failed to initialize MediaPipe tasks', {
+        error: err,
+        wasmPath: this.wasmPath,
+        models: this.modelPaths,
         delegate: 'GPU'
-      },
-      runningMode: 'VIDEO',
-      numHands: 2
-    });
-
-    this.poseLandmarker = await PoseLandmarker.createFromOptions(this.fileset, {
-      baseOptions: {
-        modelAssetPath: this.modelPaths.pose,
-        delegate: 'GPU'
-      },
-      runningMode: 'VIDEO',
-      outputSegmentationMasks: false
-    });
-
-    this.faceLandmarker = await FaceLandmarker.createFromOptions(this.fileset, {
-      baseOptions: {
-        modelAssetPath: this.modelPaths.face,
-        delegate: 'GPU'
-      },
-      runningMode: 'VIDEO',
-      outputFaceBlendshapes: true,
-      outputFacialTransformationMatrixes: false
-    });
+      });
+      throw err;
+    }
   }
 
   private processFrame = (): void => {
