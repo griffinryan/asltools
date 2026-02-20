@@ -1,5 +1,4 @@
 import { App } from './core/app';
-import { resolveAuthState } from './core/auth';
 import { LoadingController } from './core/loading-controller';
 
 const root = document.documentElement;
@@ -12,29 +11,21 @@ async function boot() {
     detailEl: document.getElementById('loadingDetail'),
     barFillEl: document.getElementById('loadingBarFill')
   });
-  loader.definePhase('auth', 0.08, 'Verifying session');
-  loader.definePhase('memory', 0.1, 'Syncing memory');
-  loader.definePhase('object', 0.14, 'Booting vision models');
-  loader.definePhase('tracker', 0.3, 'Requesting camera');
-  loader.definePhase('avatar', 0.3, 'Loading avatar');
-  loader.definePhase('ui', 0.08, 'Final checks');
+  loader.definePhase('object', 0.2, 'Booting vision models');
+  loader.definePhase('tracker', 0.35, 'Requesting camera');
+  loader.definePhase('avatar', 0.35, 'Loading avatar');
+  loader.definePhase('ui', 0.1, 'Final checks');
   loader.start();
-  loader.setDetail('Verifying session…');
+  loader.setDetail('Preparing runtime…');
 
   await nextPaint();
-  const auth = await resolveAuthState();
-  if (!auth) {
-    loader.setDetail('Redirecting to sign-in…');
-    window.location.href = '/';
-    return;
-  }
-  loader.completePhase('auth', 'Session ready');
+  const displayName = 'Guest Operator';
   const userBadge = document.getElementById('userBadge');
   if (userBadge) {
-    userBadge.textContent = `User: ${auth.displayName}`;
+    userBadge.textContent = `User: ${displayName}`;
   }
 
-  const app = new App({ displayName: auth.displayName, auth, loading: loader });
+  const app = new App({ displayName, loading: loader });
   await app.initialize();
   loader.completePhase('ui', 'Interface ready');
   loader.finish();

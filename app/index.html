@@ -362,34 +362,6 @@
         border-color: rgba(154, 215, 255, 0.25);
         color: #d8f0ff;
       }
-      .save-status {
-        padding: 6px 12px;
-        border-radius: 999px;
-        font-size: 11px;
-        letter-spacing: 0.2em;
-        text-transform: uppercase;
-        border: 1px solid rgba(255, 255, 255, 0.15);
-        background: rgba(255, 255, 255, 0.04);
-        color: rgba(231, 245, 255, 0.8);
-      }
-      .save-status.is-hidden {
-        display: none;
-      }
-      .save-status[data-state="saved"] {
-        border-color: rgba(94,255,160,0.5);
-        background: rgba(94,255,160,0.12);
-        color: #b4ffd7;
-      }
-      .save-status[data-state="saving"] {
-        border-color: rgba(255,210,120,0.45);
-        background: rgba(255,210,120,0.12);
-        color: #ffe2b1;
-      }
-      .save-status[data-state="error"] {
-        border-color: rgba(255,110,110,0.5);
-        background: rgba(255,110,110,0.12);
-        color: #ffd0d0;
-      }
       .perception-grid {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -453,30 +425,6 @@
         border: 1px dashed rgba(255, 255, 255, 0.12);
         border-radius: 10px;
         background: rgba(10, 12, 18, 0.45);
-      }
-      #memoryBlock {
-        display: grid;
-        gap: 8px;
-        padding: 14px;
-        border-radius: 14px;
-        border: 1px dashed rgba(255, 255, 255, 0.12);
-        background: rgba(10, 12, 18, 0.45);
-      }
-      .memory-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        align-items: center;
-        font-size: 12px;
-        opacity: 0.85;
-      }
-      #memorySummary {
-        font-size: 13px;
-        line-height: 1.5;
-      }
-      #memoryRecall {
-        font-size: 12px;
-        opacity: 0.8;
       }
       @keyframes glowPulse {
         0% {
@@ -546,7 +494,6 @@
         </div>
         <div class="controls">
           <span class="badge" id="userBadge">User: unknown</span>
-          <span class="save-status is-hidden" id="saveStatus" data-state="idle"></span>
           <button id="start">Start</button>
           <button id="stop">Stop</button>
         </div>
@@ -593,18 +540,6 @@
               <div class="chat-bubble bot" id="chatBot">Awaiting response…</div>
             </div>
             <div class="chat-meta" id="chatMeta">LLM: idle</div>
-            <div id="memoryBlock">
-              <div class="section-title">
-                <span>Memory</span>
-                <span id="memoryStatus" class="badge">DB: unknown</span>
-              </div>
-              <div class="memory-row">
-                <span id="memoryState">State: idle</span>
-                <span id="memoryUpdated">Last update: n/a</span>
-              </div>
-              <div id="memorySummary">No memory saved yet.</div>
-              <div id="memoryRecall">Recall: none</div>
-            </div>
           </section>
           <section id="perceptionPanel">
             <div class="section-title">
