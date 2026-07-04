@@ -1,12 +1,15 @@
-import { MicStream, MicStreamError, type MicErrorReason } from '../audio/mic-stream';
+import {
+  requestMicrophone,
+  MicPermissionError,
+  type MicErrorReason
+} from '../audio/mic-permissions';
 import type { AnimationPlan } from './types';
 
 export interface RealtimeSessionOptions {
-  apiKey?: string;
-  baseUrl?: string;
-  model?: string;
-  voice?: string;
-  sampleRate?: number;
+  /** Same-origin endpoint that mints an ephemeral Realtime token (default `/token`). */
+  tokenEndpoint?: string;
+  /** OpenAI Realtime WebRTC SDP endpoint (default production URL). */
+  callsUrl?: string;
   /** Overrides the default persona/behavior instructions sent on session.update. */
   instructions?: string;
   onStatus?: (state: RealtimeStatus) => void;
@@ -17,7 +20,6 @@ export interface RealtimeSessionOptions {
     prosody?: ProsodyPayload;
     animation?: AnimationPlan;
   }) => void;
-  onAudio?: (pcm: Int16Array) => void;
   onError?: (err: unknown) => void;
   /** Fired with a classified reason when microphone capture fails to start. */
   onMicError?: (reason: MicErrorReason) => void;
@@ -132,246 +134,301 @@ export interface ProsodyPayload {
   volumeDeltaDb?: number;
 }
 
+const DEFAULT_TOKEN_ENDPOINT = '/token';
+const DEFAULT_CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
+const DEFAULT_MODEL = 'gpt-realtime';
+
 /**
- * OpenAI Realtime websocket client, aligned to the cookbook flow.
+ * OpenAI Realtime client over WebRTC (GA schema). A same-origin backend mints a
+ * short-lived ephemeral token so the standard API key never reaches the browser;
+ * the browser then negotiates a peer connection directly with OpenAI. Mic audio
+ * is sent as a media track and model audio is played via a hidden <audio> element,
+ * with an AnalyserNode tap exposing the output level for avatar lip-sync.
  */
 export class RealtimeSession {
-  private readonly apiKey?: string;
-  private readonly baseUrl: string;
-  private readonly model: string;
-  private readonly voice: string;
-  private readonly sampleRate: number;
+  private readonly tokenEndpoint: string;
+  private readonly callsUrl: string;
   private readonly instructions: string;
-  private readonly onStatus?: (state: RealtimeStatus) => void;
+  private readonly onStatus?: RealtimeSessionOptions['onStatus'];
   private readonly onTranscript?: RealtimeSessionOptions['onTranscript'];
   private readonly onReply?: RealtimeSessionOptions['onReply'];
-  private readonly onAudio?: RealtimeSessionOptions['onAudio'];
   private readonly onError?: RealtimeSessionOptions['onError'];
   private readonly onMicError?: RealtimeSessionOptions['onMicError'];
 
-  private ws: WebSocket | null = null;
-  private mic: MicStream | null = null;
+  private pc: RTCPeerConnection | null = null;
+  private dc: RTCDataChannel | null = null;
+  private micStream: MediaStream | null = null;
+  private audioEl: HTMLAudioElement | null = null;
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private levelData: Uint8Array<ArrayBuffer> | null = null;
+  private starting = false;
   private closing = false;
-  private readyForAudio = false;
   private responseText = '';
 
   constructor(options: RealtimeSessionOptions) {
-    this.apiKey = options.apiKey ?? import.meta.env.VITE_OPENAI_API_KEY;
-    this.baseUrl =
-      options.baseUrl ??
-      `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(
-        options.model ?? 'gpt-realtime'
-      )}`;
-    this.model = options.model ?? 'gpt-realtime';
-    this.voice = options.voice ?? 'shimmer';
-    this.sampleRate = options.sampleRate ?? 24000;
+    this.tokenEndpoint = options.tokenEndpoint ?? DEFAULT_TOKEN_ENDPOINT;
+    this.callsUrl = options.callsUrl ?? DEFAULT_CALLS_URL;
     this.instructions = options.instructions ?? DEFAULT_PERSONA_INSTRUCTIONS;
     this.onStatus = options.onStatus;
     this.onTranscript = options.onTranscript;
     this.onReply = options.onReply;
-    this.onAudio = options.onAudio;
     this.onError = options.onError;
     this.onMicError = options.onMicError;
   }
 
   async start(): Promise<void> {
-    if (!this.apiKey) throw new Error('OpenAI API key missing for realtime');
-    if (this.ws) return;
-    this.onStatus?.('connecting');
+    if (this.pc || this.starting) return;
+    this.starting = true;
     this.closing = false;
-    await this.openWebSocket();
-  }
+    this.onStatus?.('connecting');
 
-  async prepareMic(): Promise<void> {
-    await this.startMic();
+    try {
+      const { ephemeralKey, model } = await this.mintToken();
+      const micStream = await this.acquireMic();
+      this.micStream = micStream;
+
+      const pc = new RTCPeerConnection();
+      this.pc = pc;
+      pc.onconnectionstatechange = () => {
+        const state = pc.connectionState;
+        if (state === 'connected') {
+          this.onStatus?.('connected');
+        } else if ((state === 'failed' || state === 'disconnected') && !this.closing) {
+          this.onStatus?.('error');
+        }
+      };
+      pc.ontrack = (event) => this.attachRemoteAudio(event.streams[0]);
+
+      for (const track of micStream.getAudioTracks()) {
+        pc.addTrack(track, micStream);
+      }
+
+      const dc = pc.createDataChannel('oai-events');
+      this.dc = dc;
+      dc.onopen = () => this.sendSessionUpdate();
+      dc.onmessage = (event) => this.handleEvent(event.data);
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+
+      const answerSdp = await this.exchangeSdp(offer.sdp ?? '', ephemeralKey, model);
+      await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    } catch (err) {
+      this.onError?.(err);
+      if (!(err instanceof MicPermissionError)) {
+        this.onStatus?.('error');
+      }
+      await this.stop();
+      throw err;
+    } finally {
+      this.starting = false;
+    }
   }
 
   async stop(): Promise<void> {
     this.closing = true;
-    this.readyForAudio = false;
-    if (this.mic) {
-      await this.mic.stop();
-      this.mic = null;
-    }
-    if (this.ws) {
+    this.responseText = '';
+
+    if (this.dc) {
       try {
-        this.ws.close();
+        this.dc.close();
       } catch {
         // ignore
       }
-      this.ws = null;
+      this.dc = null;
+    }
+    if (this.pc) {
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pc = null;
+    }
+    if (this.micStream) {
+      for (const track of this.micStream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+      this.micStream = null;
+    }
+    if (this.audioEl) {
+      this.audioEl.srcObject = null;
+      this.audioEl.remove();
+      this.audioEl = null;
+    }
+    this.analyser = null;
+    this.levelData = null;
+    if (this.audioCtx) {
+      try {
+        await this.audioCtx.close();
+      } catch {
+        // ignore
+      }
+      this.audioCtx = null;
     }
     this.onStatus?.('idle');
   }
 
-  private async openWebSocket(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const protocols: string[] = ['realtime', 'openai-beta.realtime-v1'];
-      if (this.apiKey) {
-        protocols.push(`openai-insecure-api-key.${this.apiKey}`);
-      }
-      const ws = new WebSocket(this.baseUrl, protocols);
-      this.ws = ws;
-      ws.binaryType = 'arraybuffer';
-      ws.onopen = () => {
-        resolve();
-      };
-      ws.onerror = (ev) => {
-        console.error('realtime ws error', ev);
-        this.onStatus?.('error');
-        this.onError?.(ev);
-        if (!this.closing) reject(new Error('realtime websocket error'));
-      };
-      ws.onclose = (ev) => {
-        if (ev.code || ev.reason) {
-          console.warn('realtime ws closed', { code: ev.code, reason: ev.reason });
-        }
-        this.ws = null;
-        if (!this.closing) {
-          this.onStatus?.('error');
-        } else {
-          this.onStatus?.('idle');
-        }
-      };
-      ws.onmessage = (ev) => this.handleMessage(ev);
-    });
-  }
-
-  private async startMic(): Promise<void> {
-    if (this.mic) return;
-    const mic = new MicStream({
-      sampleRate: this.sampleRate,
-      frameMs: 40,
-      onFrame: (frame) => this.sendAudio(frame),
-      onStatus: (status, reason) => {
-        if (status === 'error') {
-          this.onStatus?.('error');
-          if (reason) this.onMicError?.(reason);
-        }
-      }
-    });
-    try {
-      await mic.start();
-      this.mic = mic;
-    } catch (err) {
-      // Keep `this.mic` unset on failure so a later retry (e.g. the
-      // session.updated handler below) doesn't skip re-attempting via the
-      // `if (this.mic) return;` guard above.
-      this.mic = null;
-      const reason = err instanceof MicStreamError ? err.reason : 'unknown';
-      this.onMicError?.(reason);
-      throw err;
+  /** Live RMS amplitude (0-1) of the model's spoken audio, for avatar lip-sync. */
+  getOutputLevel(): number {
+    if (!this.analyser || !this.levelData) return 0;
+    this.analyser.getByteTimeDomainData(this.levelData);
+    let sumSquares = 0;
+    for (let i = 0; i < this.levelData.length; i++) {
+      const centered = (this.levelData[i] - 128) / 128;
+      sumSquares += centered * centered;
     }
-  }
-
-  private sendSessionUpdate(): void {
-    this.safeSend(
-      JSON.stringify({
-        type: 'session.update',
-        session: {
-          voice: this.voice,
-          instructions: this.instructions,
-          modalities: ['audio', 'text'],
-          input_audio_format: 'pcm16',
-          output_audio_format: 'pcm16',
-          input_audio_transcription: { model: 'gpt-4o-transcribe' },
-          tools: [AVATAR_EXPRESSION_TOOL],
-          tool_choice: 'auto'
-        }
-      })
-    );
+    const rms = Math.sqrt(sumSquares / this.levelData.length);
+    return Math.min(1, rms * 3.2);
   }
 
   sendInputText(text: string): void {
     const trimmed = text.trim();
     if (!trimmed) return;
-    this.safeSend(
-      JSON.stringify({
-        type: 'conversation.item.create',
-        item: {
-          type: 'message',
-          role: 'user',
-          content: [{ type: 'input_text', text: trimmed }]
-        }
-      })
-    );
+    // Grounding context only: no response.create, so this doesn't force a turn.
+    this.safeSend({
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: trimmed }]
+      }
+    });
   }
 
-  private sendAudio(frame: Int16Array): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.readyForAudio) return;
-    const audio = encodePcmToBase64(frame);
+  private async mintToken(): Promise<{ ephemeralKey: string; model: string }> {
+    const res = await fetch(this.tokenEndpoint);
+    if (res.status === 501) {
+      throw new Error('Realtime disabled: server has no OPENAI_API_KEY configured.');
+    }
+    if (!res.ok) {
+      throw new Error(`Realtime token request failed (${res.status}).`);
+    }
+    const data = (await res.json()) as {
+      value?: string;
+      client_secret?: { value?: string };
+      model?: string;
+    };
+    const ephemeralKey = data.value ?? data.client_secret?.value;
+    if (!ephemeralKey) {
+      throw new Error('Realtime token response missing ephemeral key.');
+    }
+    return { ephemeralKey, model: data.model ?? DEFAULT_MODEL };
+  }
+
+  private async acquireMic(): Promise<MediaStream> {
     try {
-      this.ws.send(JSON.stringify({ type: 'input_audio_buffer.append', audio }));
+      return await requestMicrophone({ echoCancellation: true, noiseSuppression: true });
     } catch (err) {
-      console.warn('realtime audio send failed', err);
+      const reason = err instanceof MicPermissionError ? err.reason : 'unknown';
+      this.onMicError?.(reason);
+      throw err;
     }
   }
 
-  private handleMessage(ev: MessageEvent): void {
-    if (typeof ev.data === 'string') {
-      this.handleJson(ev.data);
-      return;
+  private async exchangeSdp(offerSdp: string, ephemeralKey: string, model: string): Promise<string> {
+    const url = `${this.callsUrl}?model=${encodeURIComponent(model)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      body: offerSdp,
+      headers: {
+        Authorization: `Bearer ${ephemeralKey}`,
+        'Content-Type': 'application/sdp'
+      }
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Realtime SDP exchange failed (${res.status}): ${detail.slice(0, 200)}`);
     }
-    if (ev.data instanceof ArrayBuffer) {
-      const int16 = new Int16Array(ev.data);
-      this.onAudio?.(int16);
-      return;
-    }
-    console.debug('realtime unhandled message', ev.data);
+    return res.text();
   }
 
-  private handleJson(text: string): void {
+  private attachRemoteAudio(stream: MediaStream | undefined): void {
+    if (!stream) return;
+    if (!this.audioEl) {
+      this.audioEl = document.createElement('audio');
+      this.audioEl.autoplay = true;
+      this.audioEl.style.display = 'none';
+      document.body.appendChild(this.audioEl);
+    }
+    this.audioEl.srcObject = stream;
+
+    // Tap the remote stream for a lip-sync level signal. The <audio> element
+    // handles actual playback; the analyser is not connected to destination to
+    // avoid doubled audio.
+    try {
+      this.audioCtx = new AudioContext();
+      const source = this.audioCtx.createMediaStreamSource(stream);
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 256;
+      source.connect(this.analyser);
+      this.levelData = new Uint8Array(this.analyser.frequencyBinCount);
+    } catch (err) {
+      console.warn('Realtime output level tap failed', err);
+      this.analyser = null;
+      this.levelData = null;
+    }
+  }
+
+  private sendSessionUpdate(): void {
+    this.onStatus?.('connected');
+    this.safeSend({
+      type: 'session.update',
+      session: {
+        type: 'realtime',
+        instructions: this.instructions,
+        output_modalities: ['audio'],
+        audio: {
+          input: {
+            format: { type: 'audio/pcm', rate: 24000 },
+            turn_detection: { type: 'semantic_vad' },
+            transcription: { model: 'gpt-4o-transcribe' }
+          }
+        },
+        tools: [AVATAR_EXPRESSION_TOOL],
+        tool_choice: 'auto'
+      }
+    });
+  }
+
+  private handleEvent(raw: unknown): void {
+    if (typeof raw !== 'string') return;
     let json: any;
     try {
-      json = JSON.parse(text);
+      json = JSON.parse(raw);
     } catch {
-      console.warn('realtime non-json message', text.slice(0, 200));
+      console.warn('realtime non-json message', raw.slice(0, 200));
       return;
     }
     const type = json.type as string | undefined;
     if (!type) return;
     switch (type) {
-      case 'session.created':
-        this.onStatus?.('connected');
-        this.sendSessionUpdate();
+      case 'conversation.item.input_audio_transcription.delta': {
+        const delta = typeof json?.delta === 'string' ? json.delta : '';
+        if (delta) this.onTranscript?.({ text: delta, isFinal: false });
         break;
-      case 'session.updated':
-        this.readyForAudio = true;
-        // Errors here are already surfaced via onStatus/onMicError inside
-        // startMic(); this call is just a safety net in case prepareMic()
-        // wasn't awaited before the session finished negotiating.
-        void this.startMic().catch(() => {});
-        break;
-      case 'conversation.item.retrieved':
+      }
       case 'conversation.item.input_audio_transcription.completed': {
         const transcript = extractTranscript(json);
-        if (transcript) {
-          this.onTranscript?.({ text: transcript, isFinal: true });
-        }
+        if (transcript) this.onTranscript?.({ text: transcript, isFinal: true });
         break;
       }
-      case 'response.audio.delta': {
-        const base64 = json?.delta ?? json?.audio ?? json?.audio_base64;
-        if (typeof base64 === 'string') {
-          const pcm = decodeBase64ToPcm(base64);
-          if (pcm) this.onAudio?.(pcm);
-        }
-        break;
-      }
-      case 'response.text.delta':
+      // Audio-only responses stream their text via the audio transcript events.
+      case 'response.output_audio_transcript.delta':
       case 'response.output_text.delta': {
         const delta = json?.delta ?? json?.text ?? '';
-        if (typeof delta === 'string') {
-          this.responseText += delta;
-        }
+        if (typeof delta === 'string') this.responseText += delta;
         break;
       }
-      case 'response.text.done':
+      case 'response.output_audio_transcript.done':
       case 'response.output_text.done': {
-        const textValue = json?.text ?? json?.content ?? json?.output_text;
-        if (typeof textValue === 'string') {
-          this.responseText = textValue;
-        }
+        const value = json?.transcript ?? json?.text ?? json?.output_text;
+        if (typeof value === 'string') this.responseText = value;
         break;
       }
       case 'response.done': {
@@ -402,10 +459,10 @@ export class RealtimeSession {
     }
   }
 
-  private safeSend(payload: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  private safeSend(payload: unknown): void {
+    if (!this.dc || this.dc.readyState !== 'open') return;
     try {
-      this.ws.send(payload);
+      this.dc.send(JSON.stringify(payload));
     } catch (err) {
       console.warn('realtime send failed', err);
     }
@@ -417,40 +474,14 @@ export class RealtimeSession {
    * avatar reaction is a client-side side effect, not information the model needs echoed back.
    */
   private acknowledgeToolCall(callId: string): void {
-    this.safeSend(
-      JSON.stringify({
-        type: 'conversation.item.create',
-        item: {
-          type: 'function_call_output',
-          call_id: callId,
-          output: '{"ok":true}'
-        }
-      })
-    );
-  }
-}
-
-function encodePcmToBase64(frame: Int16Array): string {
-  const view = new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength);
-  let str = '';
-  for (let i = 0; i < view.length; i++) {
-    str += String.fromCharCode(view[i]);
-  }
-  return btoa(str);
-}
-
-function decodeBase64ToPcm(base64: string): Int16Array | null {
-  try {
-    const binary = atob(base64);
-    const buf = new ArrayBuffer(binary.length);
-    const view = new Uint8Array(buf);
-    for (let i = 0; i < binary.length; i++) {
-      view[i] = binary.charCodeAt(i);
-    }
-    return new Int16Array(buf);
-  } catch (err) {
-    console.warn('realtime audio decode failed', err);
-    return null;
+    this.safeSend({
+      type: 'conversation.item.create',
+      item: {
+        type: 'function_call_output',
+        call_id: callId,
+        output: '{"ok":true}'
+      }
+    });
   }
 }
 
@@ -472,6 +503,7 @@ function extractResponseText(event: any): string | null {
   for (const item of output) {
     const content = Array.isArray(item?.content) ? item.content : [];
     for (const entry of content) {
+      if (typeof entry?.transcript === 'string') return entry.transcript;
       if (typeof entry?.text === 'string') return entry.text;
     }
   }

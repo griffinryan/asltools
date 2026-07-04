@@ -19,7 +19,7 @@ export interface ObjectDetectorRunnerOptions {
 
 const DEFAULT_WASM_PATH =
   (import.meta as any).env?.VITE_TASKS_WASM_PATH ??
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.12/wasm';
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm';
 
 const DEFAULT_MODEL_PATH =
   (import.meta as any).env?.VITE_OBJECT_DETECTOR_MODEL ??

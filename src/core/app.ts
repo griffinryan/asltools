@@ -10,29 +10,13 @@ import { StatusUI, type InteractionMode } from './status-ui';
 import { MotionEstimator } from './motion';
 import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-session';
 import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
-import type { MicErrorReason } from './audio/mic-stream';
+import { type MicErrorReason, describeMicError } from './audio/mic-permissions';
 import type { AnimationPlan } from './conversation/types';
-import { PcmPlayer } from './audio/pcm-player';
 import { ObjectDetectorRunner } from '../vision/object-detector';
 import { ObjectOverlay } from '../vision/object-overlay';
 import { VisualContextBuilder } from './conversation/visual-context';
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
-
-function describeMicError(reason: MicErrorReason): string {
-  switch (reason) {
-    case 'permission-denied':
-      return 'Microphone permission denied. Allow mic access in your browser\'s site settings and restart.';
-    case 'no-device':
-      return 'No microphone detected. Connect a microphone and restart.';
-    case 'not-readable':
-      return 'Microphone is in use by another app or unavailable. Close other apps using it and retry.';
-    case 'insecure-context':
-      return 'Microphone requires HTTPS or localhost. Serve the app over a secure origin.';
-    default:
-      return 'Microphone failed to start for an unknown reason. Check the browser console.';
-  }
-}
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
@@ -68,7 +52,6 @@ export class App {
     | null = null;
   private llmPending = false;
   private realtime: RealtimeSession | null = null;
-  private pcm: PcmPlayer | null = null;
   private realtimeStatus: RealtimeStatus = 'idle';
 
   private rafId: number | null = null;
@@ -130,25 +113,15 @@ export class App {
     if (!this.renderer || !this.tracker || !this.videoEl) return;
     if (this.running) return;
 
-    const micPromise = this.realtime?.prepareMic();
     await this.tracker.start();
-    if (micPromise) {
+    if (this.realtime) {
       try {
-        await micPromise;
+        await this.realtime.start();
         this.micErrorReason = null;
       } catch (err) {
-        console.error('Microphone permission denied', err);
-        this.micStatus = 'error';
-      }
-    }
-    if (this.realtime) {
-      if (this.micStatus === 'error') {
-        console.warn('Microphone permission denied; realtime audio disabled.');
-      } else {
-        try {
-          await this.realtime.start();
-        } catch (err) {
-          console.error('Realtime failed to start', err);
+        console.error('Realtime failed to start', err);
+        if (this.micStatus !== 'error') {
+          this.micStatus = 'unavailable';
         }
       }
     } else {
@@ -165,7 +138,6 @@ export class App {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
     void this.realtime?.stop();
-    this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.llmPending = false;
     this.lastConversation = null;
@@ -231,20 +203,12 @@ export class App {
   };
 
   private setupRealtime(): void {
-    const apiKey = import.meta.env.VITE_OPENAI_API_KEY;
-    if (!apiKey) {
-      console.warn('VITE_OPENAI_API_KEY not set; realtime disabled.');
-      return;
-    }
-    this.pcm = new PcmPlayer();
     const chatStatusEl = document.getElementById('chatStatus');
+    // Realtime is always wired; whether it actually connects depends on the
+    // server-side /token endpoint (which needs OPENAI_API_KEY). If the token
+    // isn't available, start() rejects and we degrade to vision-only.
     this.realtime = new RealtimeSession({
-      apiKey,
-      baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
-      model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
-      voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
       instructions: import.meta.env.VITE_OPENAI_REALTIME_INSTRUCTIONS,
-      sampleRate: 24000,
       onStatus: (state) => {
         this.realtimeStatus = state;
         if (chatStatusEl) {
@@ -293,9 +257,6 @@ export class App {
         }
         this.lastConversation.latencyMs = performance.now() - started;
       },
-      onAudio: (pcm) => {
-        this.pcm?.enqueue(pcm, 24000);
-      },
       onMicError: (reason) => {
         this.micErrorReason = reason;
         this.micStatus = 'error';
@@ -320,7 +281,7 @@ export class App {
           onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl),
           onUpdate: (delta, elapsed) => {
             if (this.animator && this.animationDirector) {
-              this.animationDirector.setSpeechLevel(this.pcm?.getLevel() ?? 0);
+              this.animationDirector.setSpeechLevel(this.realtime?.getOutputLevel() ?? 0);
               const inputs = this.animationDirector.update(delta, elapsed);
               if (this.animator.usesClipBase()) {
                 this.animator.syncBasePose();
