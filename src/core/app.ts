@@ -224,6 +224,7 @@ export class App {
       baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
       model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
       voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
+      instructions: import.meta.env.VITE_OPENAI_REALTIME_INSTRUCTIONS,
       sampleRate: 24000,
       onStatus: (state) => {
         this.realtimeStatus = state;
@@ -256,9 +257,10 @@ export class App {
       onReply: (payload) => {
         const started = performance.now();
         this.llmPending = false;
+        const reply = payload.text || this.lastConversation?.response.reply || '';
         this.lastConversation = {
           response: {
-            reply: payload.text,
+            reply,
             emotion: payload.emotion,
             prosody: payload.prosody,
             animation: payload.animation

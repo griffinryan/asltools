@@ -7,6 +7,8 @@ export interface RealtimeSessionOptions {
   model?: string;
   voice?: string;
   sampleRate?: number;
+  /** Overrides the default persona/behavior instructions sent on session.update. */
+  instructions?: string;
   onStatus?: (state: RealtimeStatus) => void;
   onTranscript?: (update: { text: string; isFinal: boolean; confidence?: number }) => void;
   onReply?: (payload: {
@@ -19,12 +21,108 @@ export interface RealtimeSessionOptions {
   onError?: (err: unknown) => void;
 }
 
+/**
+ * Default persona for the avatar's voice/personality. Kept warm, curious, and expressive so the
+ * `express_state` tool call below (emotion/prosody/gesture) has an actual character behind it.
+ */
+export const AVATAR_EXPRESSION_TOOL_NAME = 'express_state';
+
+const DEFAULT_PERSONA_INSTRUCTIONS = `You are a warm, curious, emotionally expressive companion who can see and hear the
+user through a webcam feed and speak with a natural voice. You have your own moods and reactions
+- let them show. Speak casually and briefly like a real conversation partner, not an assistant
+reciting information. React to what you see and hear: get delighted, surprised, thoughtful, or
+playful as fits the moment. Use light humor when it fits naturally.
+
+You may receive visual context tags like [[VIS ...]] describing what the camera currently sees
+(presence, motion, objects). Use them silently to ground your reactions - never read the tag
+contents aloud or mention that you received a tag.
+
+On every turn, in addition to speaking your reply, call the "${AVATAR_EXPRESSION_TOOL_NAME}" tool
+exactly once to reflect your current emotional state and body language for that reply. Pick values
+that genuinely match the tone of what you're saying - do not default to neutral every time.`;
+
+const AVATAR_EXPRESSION_TOOL = {
+  type: 'function',
+  name: AVATAR_EXPRESSION_TOOL_NAME,
+  description:
+    "Report the speaker's current emotional state, vocal prosody, and body language/gestures so " +
+    "an animated avatar can visibly react in sync with the spoken reply. Call this once per turn.",
+  parameters: {
+    type: 'object',
+    properties: {
+      emotion: {
+        type: 'object',
+        description: 'Overall emotional tone of this reply.',
+        properties: {
+          primary: {
+            type: 'string',
+            description: 'Short label for the dominant emotion, e.g. "happy", "curious", "surprised".'
+          },
+          valence: { type: 'number', description: 'Positivity from -1 (negative) to 1 (positive).' },
+          arousal: { type: 'number', description: 'Energy/intensity from 0 (calm) to 1 (excited).' },
+          confidence: { type: 'number', description: 'How confident this read is, 0 to 1.' }
+        }
+      },
+      prosody: {
+        type: 'object',
+        description: 'How the line should be delivered vocally.',
+        properties: {
+          speakingRate: { type: 'number', description: 'Relative speaking speed, 1 = normal.' },
+          volumeDeltaDb: { type: 'number', description: 'Relative loudness change in dB, 0 = normal.' }
+        }
+      },
+      animation: {
+        type: 'object',
+        description: 'Body language and gestures to play alongside the reply.',
+        properties: {
+          tempo: { type: 'number', description: 'Overall movement energy, 0 (still) to 1 (animated).' },
+          gestures: {
+            type: 'array',
+            description: 'Gestures to perform, in order.',
+            items: {
+              type: 'object',
+              properties: {
+                type: {
+                  type: 'string',
+                  enum: ['wave', 'shrug', 'point', 'open_hands', 'beat']
+                },
+                intensity: { type: 'number', description: '0 to 1.' }
+              },
+              required: ['type']
+            }
+          },
+          posture: {
+            type: 'object',
+            properties: {
+              openness: { type: 'number', description: '0 (closed) to 1 (open).' },
+              lean: { type: 'string', enum: ['forward', 'neutral', 'back'] }
+            }
+          },
+          facial: {
+            type: 'object',
+            description: 'Facial blendshape intensities, each 0 to 1.',
+            properties: {
+              browUp: { type: 'number' },
+              browDown: { type: 'number' },
+              mouthSmile: { type: 'number' },
+              mouthFrown: { type: 'number' },
+              mouthPucker: { type: 'number' },
+              squint: { type: 'number' }
+            }
+          }
+        }
+      }
+    }
+  }
+};
+
 export type RealtimeStatus = 'idle' | 'connecting' | 'connected' | 'error';
 
 export interface EmotionPayload {
   primary?: string;
   valence?: number;
   arousal?: number;
+  confidence?: number;
 }
 
 export interface ProsodyPayload {
@@ -41,6 +139,7 @@ export class RealtimeSession {
   private readonly model: string;
   private readonly voice: string;
   private readonly sampleRate: number;
+  private readonly instructions: string;
   private readonly onStatus?: (state: RealtimeStatus) => void;
   private readonly onTranscript?: RealtimeSessionOptions['onTranscript'];
   private readonly onReply?: RealtimeSessionOptions['onReply'];
@@ -63,6 +162,7 @@ export class RealtimeSession {
     this.model = options.model ?? 'gpt-realtime';
     this.voice = options.voice ?? 'shimmer';
     this.sampleRate = options.sampleRate ?? 24000;
+    this.instructions = options.instructions ?? DEFAULT_PERSONA_INSTRUCTIONS;
     this.onStatus = options.onStatus;
     this.onTranscript = options.onTranscript;
     this.onReply = options.onReply;
@@ -154,12 +254,13 @@ export class RealtimeSession {
         type: 'session.update',
         session: {
           voice: this.voice,
-          instructions:
-            'You may receive visual context tags like [[VIS ...]]. Use them to ground replies and avatar behavior. Do not respond directly to them.',
+          instructions: this.instructions,
           modalities: ['audio', 'text'],
           input_audio_format: 'pcm16',
           output_audio_format: 'pcm16',
-          input_audio_transcription: { model: 'gpt-4o-transcribe' }
+          input_audio_transcription: { model: 'gpt-4o-transcribe' },
+          tools: [AVATAR_EXPRESSION_TOOL],
+          tool_choice: 'auto'
         }
       })
     );
@@ -257,8 +358,17 @@ export class RealtimeSession {
       case 'response.done': {
         const fallbackText = extractResponseText(json);
         const finalText = this.responseText || fallbackText;
-        if (finalText) {
-          this.onReply?.({ text: finalText });
+        const expression = extractExpressionCall(json);
+        if (finalText || expression) {
+          this.onReply?.({
+            text: finalText ?? '',
+            emotion: expression?.emotion,
+            prosody: expression?.prosody,
+            animation: expression?.animation
+          });
+        }
+        if (expression?.callId) {
+          this.acknowledgeToolCall(expression.callId);
         }
         this.responseText = '';
         break;
@@ -280,6 +390,24 @@ export class RealtimeSession {
     } catch (err) {
       console.warn('realtime send failed', err);
     }
+  }
+
+  /**
+   * Acknowledges an `express_state` tool call with a trivial output so the conversation item
+   * list stays well-formed. We deliberately do not follow this with `response.create` - the
+   * avatar reaction is a client-side side effect, not information the model needs echoed back.
+   */
+  private acknowledgeToolCall(callId: string): void {
+    this.safeSend(
+      JSON.stringify({
+        type: 'conversation.item.create',
+        item: {
+          type: 'function_call_output',
+          call_id: callId,
+          output: '{"ok":true}'
+        }
+      })
+    );
   }
 }
 
@@ -326,6 +454,39 @@ function extractResponseText(event: any): string | null {
     const content = Array.isArray(item?.content) ? item.content : [];
     for (const entry of content) {
       if (typeof entry?.text === 'string') return entry.text;
+    }
+  }
+  return null;
+}
+
+interface ExpressionCallResult {
+  callId?: string;
+  emotion?: EmotionPayload;
+  prosody?: ProsodyPayload;
+  animation?: AnimationPlan;
+}
+
+/**
+ * Finds the `express_state` function_call in a `response.done` payload (if the model made one)
+ * and parses its arguments into the emotion/prosody/animation shapes the avatar consumes.
+ */
+function extractExpressionCall(event: any): ExpressionCallResult | null {
+  const response = event?.response ?? event;
+  const output = Array.isArray(response?.output) ? response.output : [];
+  for (const item of output) {
+    if (item?.type !== 'function_call' || item?.name !== AVATAR_EXPRESSION_TOOL_NAME) continue;
+    if (typeof item?.arguments !== 'string') continue;
+    try {
+      const args = JSON.parse(item.arguments);
+      return {
+        callId: typeof item.call_id === 'string' ? item.call_id : undefined,
+        emotion: args?.emotion,
+        prosody: args?.prosody,
+        animation: args?.animation
+      };
+    } catch (err) {
+      console.warn('realtime express_state args parse failed', err);
+      return null;
     }
   }
   return null;
