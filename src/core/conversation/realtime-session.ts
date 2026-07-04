@@ -1,4 +1,4 @@
-import { MicStream } from '../audio/mic-stream';
+import { MicStream, MicStreamError, type MicErrorReason } from '../audio/mic-stream';
 import type { AnimationPlan } from './types';
 
 export interface RealtimeSessionOptions {
@@ -19,6 +19,8 @@ export interface RealtimeSessionOptions {
   }) => void;
   onAudio?: (pcm: Int16Array) => void;
   onError?: (err: unknown) => void;
+  /** Fired with a classified reason when microphone capture fails to start. */
+  onMicError?: (reason: MicErrorReason) => void;
 }
 
 /**
@@ -145,6 +147,7 @@ export class RealtimeSession {
   private readonly onReply?: RealtimeSessionOptions['onReply'];
   private readonly onAudio?: RealtimeSessionOptions['onAudio'];
   private readonly onError?: RealtimeSessionOptions['onError'];
+  private readonly onMicError?: RealtimeSessionOptions['onMicError'];
 
   private ws: WebSocket | null = null;
   private mic: MicStream | null = null;
@@ -168,6 +171,7 @@ export class RealtimeSession {
     this.onReply = options.onReply;
     this.onAudio = options.onAudio;
     this.onError = options.onError;
+    this.onMicError = options.onMicError;
   }
 
   async start(): Promise<void> {
@@ -235,17 +239,29 @@ export class RealtimeSession {
 
   private async startMic(): Promise<void> {
     if (this.mic) return;
-    this.mic = new MicStream({
+    const mic = new MicStream({
       sampleRate: this.sampleRate,
       frameMs: 40,
       onFrame: (frame) => this.sendAudio(frame),
-      onStatus: (status) => {
+      onStatus: (status, reason) => {
         if (status === 'error') {
           this.onStatus?.('error');
+          if (reason) this.onMicError?.(reason);
         }
       }
     });
-    await this.mic.start();
+    try {
+      await mic.start();
+      this.mic = mic;
+    } catch (err) {
+      // Keep `this.mic` unset on failure so a later retry (e.g. the
+      // session.updated handler below) doesn't skip re-attempting via the
+      // `if (this.mic) return;` guard above.
+      this.mic = null;
+      const reason = err instanceof MicStreamError ? err.reason : 'unknown';
+      this.onMicError?.(reason);
+      throw err;
+    }
   }
 
   private sendSessionUpdate(): void {
@@ -321,7 +337,10 @@ export class RealtimeSession {
         break;
       case 'session.updated':
         this.readyForAudio = true;
-        void this.startMic();
+        // Errors here are already surfaced via onStatus/onMicError inside
+        // startMic(); this call is just a safety net in case prepareMic()
+        // wasn't awaited before the session finished negotiating.
+        void this.startMic().catch(() => {});
         break;
       case 'conversation.item.retrieved':
       case 'conversation.item.input_audio_transcription.completed': {

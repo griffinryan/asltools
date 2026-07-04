@@ -10,6 +10,7 @@ export type InteractionMode = 'audio+vision' | 'vision-only' | 'audio-only';
 export interface UIExtras {
   transcript?: { text: string; isFinal: boolean; confidence: number } | null;
   micStatus?: 'off' | 'listening' | 'unavailable' | 'error';
+  micErrorMessage?: string;
   mode?: InteractionMode;
   llm?: {
     pending?: boolean;
@@ -110,7 +111,7 @@ export class StatusUI {
     if (!this.transcriptEl) return;
     const t = extras?.transcript;
     if (extras?.micStatus === 'error') {
-      this.transcriptEl.textContent = 'Microphone permission required.';
+      this.transcriptEl.textContent = extras.micErrorMessage ?? 'Microphone permission required.';
       return;
     }
     if (!t || !t.text) {
@@ -189,7 +190,7 @@ export class StatusUI {
     if (!this.chatUserEl || !this.chatBotEl || !this.chatMetaEl) return;
     const t = extras?.transcript;
     if (extras?.micStatus === 'error') {
-      this.chatUserEl.textContent = 'Microphone permission required.';
+      this.chatUserEl.textContent = extras.micErrorMessage ?? 'Microphone permission required.';
     } else {
       const userText = t?.text ? t.text : 'Waiting for speech…';
       this.chatUserEl.textContent = t?.isFinal ? userText : `${userText} …`;

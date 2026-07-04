@@ -1,8 +1,47 @@
+/** Classifies why mic capture failed to start, so callers can show an actionable message. */
+export type MicErrorReason =
+  | 'permission-denied'
+  | 'no-device'
+  | 'not-readable'
+  | 'insecure-context'
+  | 'unknown';
+
+export class MicStreamError extends Error {
+  readonly reason: MicErrorReason;
+
+  constructor(reason: MicErrorReason, cause?: unknown) {
+    super(`MicStream failed to start: ${reason}`);
+    this.name = 'MicStreamError';
+    this.reason = reason;
+    if (cause !== undefined) {
+      (this as { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
+function classifyMicError(err: unknown): MicErrorReason {
+  if (err instanceof MicStreamError) return err.reason;
+  const name = err instanceof DOMException ? err.name : undefined;
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'permission-denied';
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'no-device';
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'not-readable';
+    default:
+      return 'unknown';
+  }
+}
+
 export interface MicStreamOptions {
   sampleRate?: number;
   frameMs?: number;
   onFrame: (frame: Int16Array) => void;
-  onStatus?: (status: 'idle' | 'starting' | 'running' | 'error') => void;
+  onStatus?: (status: 'idle' | 'starting' | 'running' | 'error', reason?: MicErrorReason) => void;
 }
 
 /**
@@ -17,7 +56,10 @@ export class MicStream {
   private readonly targetRate: number;
   private readonly frameMs: number;
   private readonly onFrame: (frame: Int16Array) => void;
-  private readonly onStatus?: (status: 'idle' | 'starting' | 'running' | 'error') => void;
+  private readonly onStatus?: (
+    status: 'idle' | 'starting' | 'running' | 'error',
+    reason?: MicErrorReason
+  ) => void;
 
   constructor(options: MicStreamOptions) {
     this.targetRate = options.sampleRate ?? 16000;
@@ -30,8 +72,17 @@ export class MicStream {
     if (this.ctx) return;
     this.onStatus?.('starting');
     try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new MicStreamError('insecure-context');
+      }
       this.media = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       this.ctx = new AudioContext();
+      // Some browsers create AudioContext in a 'suspended' state until an
+      // explicit resume(); without this, onaudioprocess never fires and mic
+      // permission can appear granted while zero audio is actually captured.
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
       this.source = this.ctx.createMediaStreamSource(this.media);
       const bufferSize = 2048;
       this.processor = this.ctx.createScriptProcessor(bufferSize, 1, 1);
@@ -46,9 +97,11 @@ export class MicStream {
       this.processor.connect(this.ctx.destination);
       this.onStatus?.('running');
     } catch (err) {
-      console.error('MicStream start failed', err);
-      this.onStatus?.('error');
+      const reason = classifyMicError(err);
+      console.error(`MicStream start failed (${reason})`, err);
+      this.onStatus?.('error', reason);
       await this.stop();
+      throw err instanceof MicStreamError ? err : new MicStreamError(reason, err);
     }
   }
 

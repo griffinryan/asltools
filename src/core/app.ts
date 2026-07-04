@@ -10,6 +10,7 @@ import { StatusUI, type InteractionMode } from './status-ui';
 import { MotionEstimator } from './motion';
 import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-session';
 import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
+import type { MicErrorReason } from './audio/mic-stream';
 import type { AnimationPlan } from './conversation/types';
 import { PcmPlayer } from './audio/pcm-player';
 import { ObjectDetectorRunner } from '../vision/object-detector';
@@ -17,6 +18,21 @@ import { ObjectOverlay } from '../vision/object-overlay';
 import { VisualContextBuilder } from './conversation/visual-context';
 
 type TranscriptUpdate = { text: string; isFinal: boolean; confidence: number };
+
+function describeMicError(reason: MicErrorReason): string {
+  switch (reason) {
+    case 'permission-denied':
+      return 'Microphone permission denied. Allow mic access in your browser\'s site settings and restart.';
+    case 'no-device':
+      return 'No microphone detected. Connect a microphone and restart.';
+    case 'not-readable':
+      return 'Microphone is in use by another app or unavailable. Close other apps using it and retry.';
+    case 'insecure-context':
+      return 'Microphone requires HTTPS or localhost. Serve the app over a secure origin.';
+    default:
+      return 'Microphone failed to start for an unknown reason. Check the browser console.';
+  }
+}
 
 export class App {
   private videoEl: HTMLVideoElement | null = null;
@@ -32,6 +48,7 @@ export class App {
   private avatarRenderer: ThreeAvatarRenderer | null = null;
   private transcript: TranscriptUpdate | null = null;
   private micStatus: 'off' | 'listening' | 'unavailable' | 'error' = 'unavailable';
+  private micErrorReason: MicErrorReason | null = null;
   private motion: MotionEstimator | null = null;
   private lastPayloadLog = 0;
   private animator: AnimationEngine | null = null;
@@ -118,6 +135,7 @@ export class App {
     if (micPromise) {
       try {
         await micPromise;
+        this.micErrorReason = null;
       } catch (err) {
         console.error('Microphone permission denied', err);
         this.micStatus = 'error';
@@ -191,6 +209,7 @@ export class App {
         {
           transcript: this.transcript,
           micStatus: this.micStatus,
+          micErrorMessage: this.micErrorReason ? describeMicError(this.micErrorReason) : undefined,
           mode: this.getInteractionMode(),
           llm: this.lastConversation
             ? {
@@ -276,6 +295,11 @@ export class App {
       },
       onAudio: (pcm) => {
         this.pcm?.enqueue(pcm, 24000);
+      },
+      onMicError: (reason) => {
+        this.micErrorReason = reason;
+        this.micStatus = 'error';
+        console.warn(`Microphone unavailable: ${describeMicError(reason)}`);
       }
     });
   }

@@ -235,7 +235,10 @@ export class ThreeAvatarRenderer {
     const min = bounds.min;
     const lift = -min.y + 0.02;
     this.modelRoot.position.y += lift;
-    this.modelRoot.rotation.y = 0;
+    // glTF/VRM humanoid rigs conventionally face -Z ("into" the scene). Our
+    // camera sits on the +Z side looking back at the model, so without this
+    // correction the avatar's back is toward the viewer on load.
+    this.modelRoot.rotation.y = Math.PI;
     this.grounded = true;
   }
 
