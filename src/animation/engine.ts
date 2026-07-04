@@ -11,6 +11,15 @@ export enum AvatarState {
   Emote = 'emote'
 }
 
+export type FacialChannel =
+  | 'browDown'
+  | 'browUp'
+  | 'mouthSmile'
+  | 'mouthFrown'
+  | 'mouthPucker'
+  | 'jawOpen'
+  | 'squint';
+
 export type AnimatorInputs = {
   headYaw?: number;
   headPitch?: number;
@@ -26,6 +35,12 @@ export type AnimatorInputs = {
   velocityZ?: number;
   triggerTwirl?: boolean;
   triggerHipPop?: boolean;
+  triggerWave?: boolean;
+  triggerShrug?: boolean;
+  triggerPoint?: boolean;
+  triggerOpenHands?: boolean;
+  facial?: Partial<Record<FacialChannel, number>>;
+  speechLevel?: number;
 };
 
 type Transition = {
@@ -65,6 +80,11 @@ const DEFAULT_IDLE: IdleConfig = {
 };
 const MAX_EYE_YAW = 0.35;
 const MAX_EYE_PITCH = 0.3;
+const BLINK_CLOSE_DURATION = 0.09;
+const BLINK_CLOSED_HOLD = 0.045;
+const BLINK_OPEN_DURATION = 0.12;
+const BLINK_MIN_INTERVAL = 2.2;
+const BLINK_JITTER_RANGE = 3.6;
 
 export class AnimationEngine {
   private state: AvatarState = AvatarState.Idle;
@@ -80,8 +100,16 @@ export class AnimationEngine {
   private useClipBase = false;
   private rigNodes: Object3D[] = [];
   private eyeMorphs: EyeMorphs | null = null;
-  private comSpring = { pos: new V3(), vel: new V3(), k: 45, d: 12 };
-  private pelvisSpring = { pos: new V3(), vel: new V3(), k: 38, d: 10 };
+  private facialMorphs: FacialMorphs | null = null;
+  private blink = {
+    phase: 'open' as 'open' | 'closing' | 'closed' | 'opening',
+    t: 0,
+    nextAt: 2.2 + Math.random() * 2.5,
+    value: 0
+  };
+  private facialCurrent: Partial<Record<FacialChannel, number>> = {};
+  private comSpring = { pos: new V3(), vel: new V3(), k: 62, d: 14 };
+  private pelvisSpring = { pos: new V3(), vel: new V3(), k: 52, d: 12 };
   private leftArm = { angle: new V3(), velocity: new V3(), rest: new V3(-1.55, 0.1, 0.14) };
   private rightArm = { angle: new V3(), velocity: new V3(), rest: new V3(-1.55, -0.1, -0.14) };
   private lowerArmRest = { pitch: 0.32, yaw: 0, roll: 0 };
@@ -92,6 +120,10 @@ export class AnimationEngine {
   private gaitPhase = 0;
   private twirl = { active: false, t: 0, duration: 1.4 };
   private hipPop = { active: false, t: 0, duration: 1.1 };
+  private wave = { active: false, t: 0, duration: 1.6 };
+  private shrug = { active: false, t: 0, duration: 1.0 };
+  private point = { active: false, t: 0, duration: 0.9 };
+  private openHands = { active: false, t: 0, duration: 1.2 };
   private legMetrics: LegMetrics = {
     left: { upper: 0.45, lower: 0.45 },
     right: { upper: 0.45, lower: 0.45 },
@@ -162,6 +194,7 @@ export class AnimationEngine {
 
   bindMorphTargets(root: Object3D): void {
     this.eyeMorphs = findEyeMorphTargets(root);
+    this.facialMorphs = findFacialMorphTargets(root);
   }
 
   enableClipBase(enable: boolean): void {
@@ -183,7 +216,7 @@ export class AnimationEngine {
     });
   }
 
-  setState(next: AvatarState, duration = 0.25): void {
+  setState(next: AvatarState, duration = 0.18): void {
     if (next === this.state) return;
     this.transition = { from: this.state, to: next, t: 0, duration };
   }
@@ -193,10 +226,29 @@ export class AnimationEngine {
     if (inputs.triggerTwirl) {
       this.twirl = { active: true, t: 0, duration: 1.4 };
       this.setState(AvatarState.Emote, 0.2);
+      this.forceBlink();
     }
     if (inputs.triggerHipPop) {
       this.hipPop = { active: true, t: 0, duration: 1.1 };
       this.setState(AvatarState.Emote, 0.2);
+      this.forceBlink();
+    }
+    if (inputs.triggerWave && !this.wave.active) {
+      this.wave = { active: true, t: 0, duration: 1.6 };
+      this.setState(AvatarState.Emote, 0.15);
+    }
+    if (inputs.triggerShrug && !this.shrug.active) {
+      this.shrug = { active: true, t: 0, duration: 1.0 };
+      this.setState(AvatarState.Emote, 0.15);
+      this.forceBlink();
+    }
+    if (inputs.triggerPoint && !this.point.active) {
+      this.point = { active: true, t: 0, duration: 0.9 };
+      this.setState(AvatarState.Emote, 0.15);
+    }
+    if (inputs.triggerOpenHands && !this.openHands.active) {
+      this.openHands = { active: true, t: 0, duration: 1.2 };
+      this.setState(AvatarState.Emote, 0.15);
     }
     if (typeof inputs.velocityZ === 'number') {
       const speed = Math.abs(inputs.velocityZ);
@@ -242,7 +294,13 @@ export class AnimationEngine {
       (this as any).stateBlend = blend;
     }
 
-    const hasEmote = this.twirl.active || this.hipPop.active;
+    const hasEmote =
+      this.twirl.active ||
+      this.hipPop.active ||
+      this.wave.active ||
+      this.shrug.active ||
+      this.point.active ||
+      this.openHands.active;
 
     if (blend.idle > 0) {
       touched = this.applyIdle(elapsed, delta, blend.idle) || touched;
@@ -255,6 +313,8 @@ export class AnimationEngine {
       touched = this.applyEmote(elapsed, delta, blend.emote) || touched;
     }
     touched = this.applyEyeGaze() || touched;
+    touched = this.applyBlink(delta) || touched;
+    touched = this.applyFacialExpression(delta) || touched;
     return touched;
   }
 
@@ -561,7 +621,7 @@ export class AnimationEngine {
       }
       if (alpha >= 1) {
         this.twirl.active = false;
-        this.setState(AvatarState.Idle, 0.25);
+        this.setState(AvatarState.Idle, 0.18);
       }
     }
     if (this.hipPop.active) {
@@ -588,7 +648,112 @@ export class AnimationEngine {
       }
       if (alpha >= 1) {
         this.hipPop.active = false;
-        this.setState(AvatarState.Idle, 0.25);
+        this.setState(AvatarState.Idle, 0.18);
+      }
+    }
+    if (this.wave.active) {
+      this.wave.t += delta;
+      const alpha = clampScalar(this.wave.t / this.wave.duration, 0, 1);
+      const envelope = Math.sin(alpha * Math.PI) * weight;
+      const waggle = Math.sin(this.wave.t * 9) * envelope;
+      if (this.rig.rightUpperArm) {
+        applyOffset(this.rig.rightUpperArm, pose, quatFromEuler(-1.1 * envelope, -0.3 * envelope, 0.3 * envelope));
+        touched = true;
+      }
+      if (this.rig.rightLowerArm) {
+        applyOffset(this.rig.rightLowerArm, pose, quatFromEuler(-0.9 * envelope, 0, 0));
+        touched = true;
+      }
+      if (this.rig.rightHand) {
+        applyOffset(this.rig.rightHand, pose, quatFromEuler(0, 0, waggle * 0.35));
+        touched = true;
+      }
+      if (alpha >= 1) {
+        this.wave.active = false;
+        this.setState(AvatarState.Idle, 0.2);
+      }
+    }
+    if (this.shrug.active) {
+      this.shrug.t += delta;
+      const alpha = clampScalar(this.shrug.t / this.shrug.duration, 0, 1);
+      const ease = Math.sin(alpha * Math.PI) * weight;
+      if (this.rig.leftUpperArm) {
+        applyOffset(this.rig.leftUpperArm, pose, quatFromEuler(-0.5 * ease, 0.2 * ease, -0.3 * ease));
+        touched = true;
+      }
+      if (this.rig.rightUpperArm) {
+        applyOffset(this.rig.rightUpperArm, pose, quatFromEuler(-0.5 * ease, -0.2 * ease, 0.3 * ease));
+        touched = true;
+      }
+      if (this.rig.leftLowerArm) {
+        applyOffset(this.rig.leftLowerArm, pose, quatFromEuler(-0.6 * ease, 0, 0));
+        touched = true;
+      }
+      if (this.rig.rightLowerArm) {
+        applyOffset(this.rig.rightLowerArm, pose, quatFromEuler(-0.6 * ease, 0, 0));
+        touched = true;
+      }
+      if (this.rig.head) {
+        applyOffset(this.rig.head, pose, quatFromEuler(0.05 * ease, 0, 0.15 * ease));
+        touched = true;
+      }
+      if (alpha >= 1) {
+        this.shrug.active = false;
+        this.setState(AvatarState.Idle, 0.18);
+      }
+    }
+    if (this.point.active) {
+      this.point.t += delta;
+      const alpha = clampScalar(this.point.t / this.point.duration, 0, 1);
+      const envelope = Math.sin(alpha * Math.PI) * weight;
+      if (this.rig.rightUpperArm) {
+        applyOffset(this.rig.rightUpperArm, pose, quatFromEuler(-0.9 * envelope, -0.15 * envelope, 0.1 * envelope));
+        touched = true;
+      }
+      if (this.rig.rightLowerArm) {
+        applyOffset(this.rig.rightLowerArm, pose, quatFromEuler(-0.15 * envelope, 0, 0));
+        touched = true;
+      }
+      if (this.rig.rightHand) {
+        applyOffset(this.rig.rightHand, pose, quatFromEuler(0.05 * envelope, 0, 0));
+        touched = true;
+      }
+      if (alpha >= 1) {
+        this.point.active = false;
+        this.setState(AvatarState.Idle, 0.2);
+      }
+    }
+    if (this.openHands.active) {
+      this.openHands.t += delta;
+      const alpha = clampScalar(this.openHands.t / this.openHands.duration, 0, 1);
+      const envelope = Math.sin(alpha * Math.PI) * weight;
+      if (this.rig.leftUpperArm) {
+        applyOffset(this.rig.leftUpperArm, pose, quatFromEuler(-0.3 * envelope, 0.5 * envelope, -0.2 * envelope));
+        touched = true;
+      }
+      if (this.rig.rightUpperArm) {
+        applyOffset(this.rig.rightUpperArm, pose, quatFromEuler(-0.3 * envelope, -0.5 * envelope, 0.2 * envelope));
+        touched = true;
+      }
+      if (this.rig.leftLowerArm) {
+        applyOffset(this.rig.leftLowerArm, pose, quatFromEuler(-0.2 * envelope, 0, 0));
+        touched = true;
+      }
+      if (this.rig.rightLowerArm) {
+        applyOffset(this.rig.rightLowerArm, pose, quatFromEuler(-0.2 * envelope, 0, 0));
+        touched = true;
+      }
+      if (this.rig.leftHand) {
+        applyOffset(this.rig.leftHand, pose, quatFromEuler(0, 0, 0.3 * envelope));
+        touched = true;
+      }
+      if (this.rig.rightHand) {
+        applyOffset(this.rig.rightHand, pose, quatFromEuler(0, 0, -0.3 * envelope));
+        touched = true;
+      }
+      if (alpha >= 1) {
+        this.openHands.active = false;
+        this.setState(AvatarState.Idle, 0.18);
       }
     }
     return touched;
@@ -777,6 +942,90 @@ export class AnimationEngine {
     return touched;
   }
 
+  /** Forces the next blink to start almost immediately (used to punctuate emotes). */
+  private forceBlink(): void {
+    if (this.blink.phase === 'open') {
+      this.blink.nextAt = Math.min(this.blink.nextAt, 0.05);
+    }
+  }
+
+  /** Autonomous blink cycle: idle-open -> closing -> closed (brief hold) -> opening -> idle-open. */
+  private applyBlink(delta: number): boolean {
+    if (!this.eyeMorphs) return false;
+    this.blink.t += delta;
+
+    switch (this.blink.phase) {
+      case 'open':
+        if (this.blink.t >= this.blink.nextAt) {
+          this.blink.phase = 'closing';
+          this.blink.t = 0;
+        }
+        break;
+      case 'closing': {
+        const alpha = clampScalar(this.blink.t / BLINK_CLOSE_DURATION, 0, 1);
+        this.blink.value = alpha * alpha * (3 - 2 * alpha);
+        if (alpha >= 1) {
+          this.blink.phase = 'closed';
+          this.blink.t = 0;
+        }
+        break;
+      }
+      case 'closed':
+        this.blink.value = 1;
+        if (this.blink.t >= BLINK_CLOSED_HOLD) {
+          this.blink.phase = 'opening';
+          this.blink.t = 0;
+        }
+        break;
+      case 'opening': {
+        const alpha = clampScalar(this.blink.t / BLINK_OPEN_DURATION, 0, 1);
+        this.blink.value = 1 - alpha * alpha * (3 - 2 * alpha);
+        if (alpha >= 1) {
+          this.blink.phase = 'open';
+          this.blink.t = 0;
+          this.blink.value = 0;
+          this.blink.nextAt = BLINK_MIN_INTERVAL + Math.random() * BLINK_JITTER_RANGE;
+        }
+        break;
+      }
+    }
+
+    let touched = false;
+    this.eyeMorphs.forEach((morph) => {
+      touched = applyEyeMorph(morph, 'eyeBlinkLeft', this.blink.value) || touched;
+      touched = applyEyeMorph(morph, 'eyeBlinkRight', this.blink.value) || touched;
+    });
+    return touched;
+  }
+
+  /**
+   * Blends emotion/plan-driven expression targets (from AnimationDirector via
+   * `inputs.facial`) plus amplitude-driven lip-sync (`inputs.speechLevel`)
+   * into whatever facial blendshapes the bound rig exposes.
+   */
+  private applyFacialExpression(delta: number): boolean {
+    if (!this.facialMorphs) return false;
+    const target = this.inputs.facial ?? {};
+    const speech = clampScalar(this.inputs.speechLevel ?? 0, 0, 1);
+    let touched = false;
+    FACIAL_CHANNELS.forEach((channel) => {
+      let value = clampScalar(target[channel] ?? 0, 0, 1);
+      if (channel === 'jawOpen') {
+        // Talking mouth movement rides on top of (doesn't fight) expression-driven jaw.
+        value = clampScalar(Math.max(value, speech * 0.6), 0, 1);
+      }
+      const current = this.facialCurrent[channel] ?? 0;
+      const rate = channel === 'jawOpen' ? 18 : 10;
+      const alpha = 1 - Math.exp(-delta * rate);
+      const next = current + (value - current) * alpha;
+      this.facialCurrent[channel] = next;
+      this.facialMorphs!.forEach((morph) => {
+        touched = applyFacialChannel(morph, channel, next) || touched;
+      });
+    });
+    return touched;
+  }
+
   private applyClip(delta: number): boolean {
     if (!this.clip.tracks.length || !this.bindPose) return false;
     const pose = this.getPoseMap();
@@ -803,7 +1052,9 @@ type EyeMorphKey =
   | 'eyeLookUpRight'
   | 'eyeLookDownRight'
   | 'eyeLookInRight'
-  | 'eyeLookOutRight';
+  | 'eyeLookOutRight'
+  | 'eyeBlinkLeft'
+  | 'eyeBlinkRight';
 
 type EyeMorph = {
   influences: number[];
@@ -828,7 +1079,15 @@ const EYE_MORPH_ALIASES: Record<string, EyeMorphKey> = {
   eyelookinright: 'eyeLookInRight',
   eyelookinr: 'eyeLookInRight',
   eyelookoutright: 'eyeLookOutRight',
-  eyelookoutr: 'eyeLookOutRight'
+  eyelookoutr: 'eyeLookOutRight',
+  eyeblinkleft: 'eyeBlinkLeft',
+  eyeblinkl: 'eyeBlinkLeft',
+  blinkleft: 'eyeBlinkLeft',
+  blinkl: 'eyeBlinkLeft',
+  eyeblinkright: 'eyeBlinkRight',
+  eyeblinkr: 'eyeBlinkRight',
+  blinkright: 'eyeBlinkRight',
+  blinkr: 'eyeBlinkRight'
 };
 
 function collectRigNodes(rig: RigMap): Object3D[] {
@@ -866,6 +1125,92 @@ function applyEyeMorph(morph: EyeMorph, key: EyeMorphKey, value: number): boolea
   if (Math.abs(morph.influences[index] - clamped) < 1e-4) return false;
   morph.influences[index] = clamped;
   return true;
+}
+
+const FACIAL_CHANNELS: FacialChannel[] = [
+  'browDown',
+  'browUp',
+  'mouthSmile',
+  'mouthFrown',
+  'mouthPucker',
+  'jawOpen',
+  'squint'
+];
+
+type FacialMorph = {
+  influences: number[];
+  indices: Partial<Record<FacialChannel, number[]>>;
+};
+
+type FacialMorphs = FacialMorph[];
+
+// Normalized (lowercased, punctuation-stripped) blendshape name -> canonical expression channel.
+// Multiple morph target names (left/right variants, ARKit vs. generic naming) can map to the
+// same channel; applyFacialChannel drives every mapped index with one blended value.
+const FACIAL_MORPH_ALIASES: Record<string, FacialChannel> = {
+  browdownleft: 'browDown',
+  browdownright: 'browDown',
+  browdownl: 'browDown',
+  browdownr: 'browDown',
+  browinnerup: 'browUp',
+  browouterupleft: 'browUp',
+  browouterupright: 'browUp',
+  browupleft: 'browUp',
+  browupright: 'browUp',
+  browupl: 'browUp',
+  browupr: 'browUp',
+  mouthsmileleft: 'mouthSmile',
+  mouthsmileright: 'mouthSmile',
+  mouthsmilel: 'mouthSmile',
+  mouthsmiler: 'mouthSmile',
+  mouthsmile: 'mouthSmile',
+  mouthfrownleft: 'mouthFrown',
+  mouthfrownright: 'mouthFrown',
+  mouthfrownl: 'mouthFrown',
+  mouthfrownr: 'mouthFrown',
+  mouthfrown: 'mouthFrown',
+  mouthpucker: 'mouthPucker',
+  mouthfunnel: 'mouthPucker',
+  jawopen: 'jawOpen',
+  eyesquintleft: 'squint',
+  eyesquintright: 'squint',
+  eyesquintl: 'squint',
+  eyesquintr: 'squint',
+  squint: 'squint'
+};
+
+function findFacialMorphTargets(root: Object3D): FacialMorphs | null {
+  const targets: FacialMorphs = [];
+  root.traverse((node) => {
+    const mesh = node as {
+      morphTargetDictionary?: Record<string, number>;
+      morphTargetInfluences?: number[];
+    };
+    if (!mesh.morphTargetDictionary || !mesh.morphTargetInfluences) return;
+    const indices: Partial<Record<FacialChannel, number[]>> = {};
+    Object.entries(mesh.morphTargetDictionary).forEach(([name, index]) => {
+      const channel = FACIAL_MORPH_ALIASES[normalizeName(name)];
+      if (!channel) return;
+      (indices[channel] ??= []).push(index);
+    });
+    if (Object.keys(indices).length) {
+      targets.push({ influences: mesh.morphTargetInfluences, indices });
+    }
+  });
+  return targets.length ? targets : null;
+}
+
+function applyFacialChannel(morph: FacialMorph, channel: FacialChannel, value: number): boolean {
+  const indices = morph.indices[channel];
+  if (!indices || !indices.length) return false;
+  const clamped = clampScalar(value, 0, 1);
+  let touched = false;
+  indices.forEach((index) => {
+    if (Math.abs(morph.influences[index] - clamped) < 1e-4) return;
+    morph.influences[index] = clamped;
+    touched = true;
+  });
+  return touched;
 }
 
 function normalizeName(str: string): string {

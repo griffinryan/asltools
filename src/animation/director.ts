@@ -1,7 +1,7 @@
 import type { AnimationPlan } from '../core/conversation/types';
 import type { MotionSnapshot } from '../core/motion';
 import { clampScalar } from './physics';
-import type { AnimatorInputs } from './engine';
+import type { AnimatorInputs, FacialChannel } from './engine';
 
 type HeadGesture = {
   axis: 'pitch' | 'yaw';
@@ -16,6 +16,8 @@ type BeatCue = {
   t: number;
   duration: number;
 };
+
+type EmotionInput = { primary?: string; valence?: number; arousal?: number; confidence?: number };
 
 type GazeState = {
   yaw: number;
@@ -34,6 +36,54 @@ const DEFAULT_TEMPO = 0.4;
 const DEFAULT_ENERGY = 0.3;
 const MAX_GAZE_YAW = 0.35;
 const MAX_GAZE_PITCH = 0.3;
+const FACIAL_CHANNELS: FacialChannel[] = [
+  'browDown',
+  'browUp',
+  'mouthSmile',
+  'mouthFrown',
+  'mouthPucker',
+  'jawOpen',
+  'squint'
+];
+
+// Accepts either our canonical channel names or common aliases an LLM might emit.
+const FACIAL_PLAN_ALIASES: Record<string, FacialChannel> = {
+  browdown: 'browDown',
+  browsdown: 'browDown',
+  browup: 'browUp',
+  browsup: 'browUp',
+  browraise: 'browUp',
+  mouthsmile: 'mouthSmile',
+  smile: 'mouthSmile',
+  mouthfrown: 'mouthFrown',
+  frown: 'mouthFrown',
+  mouthpucker: 'mouthPucker',
+  pucker: 'mouthPucker',
+  jawopen: 'jawOpen',
+  mouthopen: 'jawOpen',
+  squint: 'squint',
+  eyesquint: 'squint'
+};
+
+function normalizeKey(str: string): string {
+  return str.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+}
+
+type GestureTrigger = 'wave' | 'shrug' | 'point' | 'openHands';
+
+// Maps normalized LLM gesture-type strings onto one-shot AnimatorInputs triggers.
+const GESTURE_TRIGGER_ALIASES: Record<string, GestureTrigger> = {
+  wave: 'wave',
+  waving: 'wave',
+  shrug: 'shrug',
+  shrugging: 'shrug',
+  point: 'point',
+  pointing: 'point',
+  openhands: 'openHands',
+  openhand: 'openHands',
+  handsopen: 'openHands',
+  presentinghands: 'openHands'
+};
 
 export class AnimationDirector {
   private tempoFromPlan: number | null = null;
@@ -53,11 +103,27 @@ export class AnimationDirector {
     mode: 'user'
   };
   private inputs: AnimatorInputs = this.buildInputs();
+  private emotion: EmotionInput | null = null;
+  private planFacial: Partial<Record<FacialChannel, number>> = {};
+  private facialCurrent: Partial<Record<FacialChannel, number>> = {};
+  private speechLevelTarget = 0;
+  private speechLevel = 0;
+  private pendingGestureTriggers: Partial<Record<GestureTrigger, boolean>> = {};
 
   setProsody(prosody?: ProsodyLike): void {
     if (!prosody || typeof prosody.speakingRate !== 'number') return;
     const tempo = clampScalar((prosody.speakingRate - 0.5) / 1, 0, 1);
     this.tempoFromProsody = tempo;
+  }
+
+  /** Live amplitude-driven speech level (0-1), sampled from audio playback each frame. */
+  setSpeechLevel(level: number): void {
+    this.speechLevelTarget = clampScalar(level, 0, 1);
+  }
+
+  /** LLM-reported emotion for the current turn; blended into facial expression targets. */
+  setEmotion(emotion?: EmotionInput): void {
+    this.emotion = emotion ?? null;
   }
 
   setAnimationPlan(plan?: AnimationPlan): void {
@@ -77,15 +143,23 @@ export class AnimationDirector {
       const cue = this.mapHeadGesture(plan.head.type, plan.head.count ?? 1);
       if (cue) this.headGesture = cue;
     }
+    if (plan.facial) {
+      this.planFacial = this.mapFacialPlan(plan.facial);
+    }
     if (Array.isArray(plan.gestures)) {
       plan.gestures.forEach((gesture) => {
-        if (gesture.type !== 'beat') return;
-        const duration = (gesture.durationMs ?? 420) / 1000;
-        this.beatCues.push({
-          intensity: clampScalar(gesture.intensity ?? 0.4, 0, 1),
-          t: 0,
-          duration: Math.max(0.1, duration)
-        });
+        const kind = normalizeKey(gesture.type ?? '');
+        if (kind === 'beat') {
+          const duration = (gesture.durationMs ?? 420) / 1000;
+          this.beatCues.push({
+            intensity: clampScalar(gesture.intensity ?? 0.4, 0, 1),
+            t: 0,
+            duration: Math.max(0.1, duration)
+          });
+          return;
+        }
+        const trigger = GESTURE_TRIGGER_ALIASES[kind];
+        if (trigger) this.pendingGestureTriggers[trigger] = true;
       });
     }
     if (plan.gaze?.target) {
@@ -111,13 +185,15 @@ export class AnimationDirector {
 
   update(delta: number, _elapsed: number): AnimatorInputs {
     const targetTempo = this.pickTempo();
-    this.tempo = this.smooth(this.tempo, targetTempo, delta, 2.8);
+    this.tempo = this.smooth(this.tempo, targetTempo, delta, 4.5);
     const targetEnergy = clampScalar(DEFAULT_ENERGY + (this.tempo - 0.4) * 0.5, 0.15, 0.7);
-    this.energy = this.smooth(this.energy, targetEnergy, delta, 1.8);
+    this.energy = this.smooth(this.energy, targetEnergy, delta, 3.2);
 
     this.updateGaze(delta);
     const headGesture = this.updateHeadGesture(delta);
     const beat = this.updateBeats(delta);
+    const facial = this.updateFacial(delta);
+    this.speechLevel = this.smooth(this.speechLevel, this.speechLevelTarget, delta, 14);
 
     this.inputs = {
       motionEnergy: this.energy,
@@ -127,13 +203,61 @@ export class AnimationDirector {
       gazeYaw: this.gaze.yaw,
       gazePitch: this.gaze.pitch,
       headGestureYaw: headGesture.yaw,
-      headGesturePitch: headGesture.pitch
+      headGesturePitch: headGesture.pitch,
+      facial,
+      speechLevel: this.speechLevel,
+      triggerWave: this.pendingGestureTriggers.wave === true,
+      triggerShrug: this.pendingGestureTriggers.shrug === true,
+      triggerPoint: this.pendingGestureTriggers.point === true,
+      triggerOpenHands: this.pendingGestureTriggers.openHands === true
     };
+    // One-shot triggers: clear once consumed by this frame's output.
+    this.pendingGestureTriggers = {};
     return this.inputs;
   }
 
   getInputs(): AnimatorInputs {
     return this.inputs;
+  }
+
+  private updateFacial(delta: number): Partial<Record<FacialChannel, number>> {
+    const fromEmotion = this.mapEmotionToFacial(this.emotion);
+    const result: Partial<Record<FacialChannel, number>> = {};
+    FACIAL_CHANNELS.forEach((channel) => {
+      const emotionValue = fromEmotion[channel] ?? 0;
+      const planValue = this.planFacial[channel] ?? 0;
+      const target = clampScalar(Math.max(emotionValue, planValue), 0, 1);
+      const current = this.facialCurrent[channel] ?? 0;
+      const next = this.smooth(current, target, delta, 5);
+      this.facialCurrent[channel] = next;
+      result[channel] = next;
+    });
+    return result;
+  }
+
+  private mapEmotionToFacial(emotion: EmotionInput | null): Partial<Record<FacialChannel, number>> {
+    if (!emotion) return {};
+    const valence = clampScalar(emotion.valence ?? 0, -1, 1);
+    const arousal = clampScalar(emotion.arousal ?? 0, 0, 1);
+    const confidence = clampScalar(emotion.confidence ?? 1, 0, 1);
+    return {
+      mouthSmile: clampScalar(valence, 0, 1) * 0.85 * confidence,
+      mouthFrown: clampScalar(-valence, 0, 1) * 0.6 * confidence,
+      browUp: clampScalar(arousal - 0.35, 0, 1) * 0.7 * confidence,
+      browDown: clampScalar(-valence, 0, 1) * 0.3 * confidence,
+      squint: clampScalar(arousal - 0.6, 0, 1) * 0.4 * confidence
+    };
+  }
+
+  /** Normalizes arbitrary LLM-provided facial keys (e.g. "mouth_smile") onto our channel set. */
+  private mapFacialPlan(facial: Record<string, number>): Partial<Record<FacialChannel, number>> {
+    const result: Partial<Record<FacialChannel, number>> = {};
+    Object.entries(facial).forEach(([key, value]) => {
+      const channel = FACIAL_PLAN_ALIASES[normalizeKey(key)];
+      if (!channel || typeof value !== 'number') return;
+      result[channel] = clampScalar(value, 0, 1);
+    });
+    return result;
   }
 
   private pickTempo(): number {
@@ -217,7 +341,9 @@ export class AnimationDirector {
       gazeYaw: 0,
       gazePitch: 0,
       headGestureYaw: 0,
-      headGesturePitch: 0
+      headGesturePitch: 0,
+      facial: {},
+      speechLevel: 0
     };
   }
 }

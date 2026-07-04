@@ -5,6 +5,8 @@
 export class PcmPlayer {
   private ctx: AudioContext | null = null;
   private gain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private levelBuffer: Uint8Array<ArrayBuffer> | null = null;
   private nextTime = 0;
 
   enqueue(int16: Int16Array, sampleRate = 16000, volumeDb = 0): void {
@@ -32,6 +34,24 @@ export class PcmPlayer {
     };
   }
 
+  /**
+   * Live RMS amplitude (0-1) of currently playing audio, sampled from an
+   * AnalyserNode tapped off the output graph. Used to drive amplitude-based
+   * lip-sync (jaw/mouth open) without needing viseme classification.
+   */
+  getLevel(): number {
+    if (!this.analyser || !this.levelBuffer) return 0;
+    this.analyser.getByteTimeDomainData(this.levelBuffer);
+    let sumSquares = 0;
+    for (let i = 0; i < this.levelBuffer.length; i++) {
+      const centered = (this.levelBuffer[i] - 128) / 128;
+      sumSquares += centered * centered;
+    }
+    const rms = Math.sqrt(sumSquares / this.levelBuffer.length);
+    // Typical speech RMS sits well under 1; boost perceptually then clamp.
+    return Math.min(1, rms * 3.2);
+  }
+
   stop(): void {
     if (this.ctx) {
       try {
@@ -42,6 +62,8 @@ export class PcmPlayer {
     }
     this.ctx = null;
     this.gain = null;
+    this.analyser = null;
+    this.levelBuffer = null;
     this.nextTime = 0;
   }
 
@@ -52,7 +74,12 @@ export class PcmPlayer {
     if (!this.gain && this.ctx) {
       this.gain = this.ctx.createGain();
       this.gain.gain.value = 1;
-      this.gain.connect(this.ctx.destination);
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.analyser.smoothingTimeConstant = 0.6;
+      this.levelBuffer = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+      this.gain.connect(this.analyser);
+      this.analyser.connect(this.ctx.destination);
     }
   }
 }

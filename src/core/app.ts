@@ -268,6 +268,7 @@ export class App {
         this.applyProsody(payload.prosody);
         if (this.animationDirector) {
           this.animationDirector.setAnimationPlan(payload.animation);
+          this.animationDirector.setEmotion(payload.emotion);
         }
         this.lastConversation.latencyMs = performance.now() - started;
       },
@@ -293,6 +294,7 @@ export class App {
           onStatus: (state: AvatarStatus) => this.updateAvatarStatus(state, statusEl),
           onUpdate: (delta, elapsed) => {
             if (this.animator && this.animationDirector) {
+              this.animationDirector.setSpeechLevel(this.pcm?.getLevel() ?? 0);
               const inputs = this.animationDirector.update(delta, elapsed);
               if (this.animator.usesClipBase()) {
                 this.animator.syncBasePose();
