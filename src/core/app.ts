@@ -11,7 +11,6 @@ import { MotionEstimator } from './motion';
 import { RealtimeSession, type RealtimeStatus } from './conversation/realtime-session';
 import type { EmotionPayload, ProsodyPayload } from './conversation/realtime-session';
 import type { AnimationPlan } from './conversation/types';
-import { PcmPlayer } from './audio/pcm-player';
 import { ObjectDetectorRunner } from '../vision/object-detector';
 import { ObjectOverlay } from '../vision/object-overlay';
 import { VisualContextBuilder } from './conversation/visual-context';
@@ -51,7 +50,7 @@ export class App {
     | null = null;
   private llmPending = false;
   private realtime: RealtimeSession | null = null;
-  private pcm: PcmPlayer | null = null;
+  private assistantAudio: HTMLAudioElement | null = null;
   private realtimeStatus: RealtimeStatus = 'idle';
 
   private rafId: number | null = null;
@@ -147,7 +146,6 @@ export class App {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.tracker?.stop();
     void this.realtime?.stop();
-    this.pcm?.stop();
     this.hud?.setTrackerState('idle');
     this.llmPending = false;
     this.lastConversation = null;
@@ -217,14 +215,14 @@ export class App {
       console.warn('VITE_OPENAI_API_KEY not set; realtime disabled.');
       return;
     }
-    this.pcm = new PcmPlayer();
+    this.assistantAudio = this.ensureAssistantAudio();
     const chatStatusEl = document.getElementById('chatStatus');
     this.realtime = new RealtimeSession({
       apiKey,
-      baseUrl: import.meta.env.VITE_OPENAI_REALTIME_URL,
       model: import.meta.env.VITE_OPENAI_REALTIME_MODEL,
       voice: import.meta.env.VITE_OPENAI_REALTIME_VOICE,
       sampleRate: 24000,
+      audioElement: this.assistantAudio,
       onStatus: (state) => {
         this.realtimeStatus = state;
         if (chatStatusEl) {
@@ -270,11 +268,20 @@ export class App {
           this.animationDirector.setAnimationPlan(payload.animation);
         }
         this.lastConversation.latencyMs = performance.now() - started;
-      },
-      onAudio: (pcm) => {
-        this.pcm?.enqueue(pcm, 24000);
       }
     });
+  }
+
+  private ensureAssistantAudio(): HTMLAudioElement {
+    const existing = document.getElementById('assistantAudio') as HTMLAudioElement | null;
+    if (existing) return existing;
+    const el = document.createElement('audio');
+    el.id = 'assistantAudio';
+    el.autoplay = true;
+    el.setAttribute('playsinline', '');
+    el.style.display = 'none';
+    document.body.appendChild(el);
+    return el;
   }
 
   private applyProsody(prosody?: ProsodyPayload): void {
